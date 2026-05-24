@@ -16,6 +16,20 @@ export interface TierDef {
    *    athletes have less anaerobic reserve above 2K, not more.
    */
   peakRatio: number
+  /**
+   * Sub-CP recovery blend, α ∈ [0, 1]:
+   *   τ(P) = (1−α)·τ_Skiba(P) + α·τ_Bartram(P)
+   * α = 0 → pure Skiba 2012 (cycling/running mixed cohort, slow recovery).
+   * α = 1 → pure Bartram 2017 (elite track-cycling, ~5× faster recovery).
+   * Only World-class is calibrated to α=1 — Bartram matches elite repeated-
+   * effort data. Competitive / Recreational stay at α=0 because Bartram
+   * predicts unrealistically fast splits on short-rest sets for sub-elite
+   * athletes (work-avg well above 2K pace on 40/20×20). Custom tier exposes
+   * α as a slider so users between elite and collegiate can pick a middle
+   * ground (α≈0.3–0.5). Choice doesn't affect long-piece predictions (2K,
+   * 6K, 60′) — τ only enters during sub-CP rests.
+   */
+  recoveryAlpha: number
 }
 
 // Tier ratios for CP/P_2K anchor the long-duration end; peakRatio anchors the
@@ -38,6 +52,7 @@ export const TIER_DEFS: Record<Exclude<Tier, 'custom'>, TierDef> = {
       'Elite / international rowers; very aerobic, small fade to 6K / 60\u2032.',
     cpRatio: 0.75,
     peakRatio: 1.7,
+    recoveryAlpha: 1,
   },
   competitive: {
     id: 'competitive',
@@ -46,6 +61,7 @@ export const TIER_DEFS: Record<Exclude<Tier, 'custom'>, TierDef> = {
       'Collegiate / club / masters racers; typical 6K ~8-11s/500m slower than 2K.',
     cpRatio: 0.7,
     peakRatio: 1.8,
+    recoveryAlpha: 0,
   },
   recreational: {
     id: 'recreational',
@@ -53,8 +69,13 @@ export const TIER_DEFS: Record<Exclude<Tier, 'custom'>, TierDef> = {
     description: 'Casual / fitness rowers; larger 2K fade to longer pieces.',
     cpRatio: 0.62,
     peakRatio: 1.5,
+    recoveryAlpha: 0,
   },
 }
 
+// Custom-tier fallbacks when no 6K is provided (so CP isn't actually fit).
+// Mirrors the Competitive tier — Custom without a 6K is "Competitive + your
+// choice of α", and the α slider is the always-meaningful Custom knob.
 export const DEFAULT_CUSTOM_CP_RATIO = 0.7
 export const DEFAULT_CUSTOM_PEAK_RATIO = 1.8
+export const DEFAULT_CUSTOM_RECOVERY_ALPHA = 0

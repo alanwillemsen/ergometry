@@ -71,6 +71,7 @@ export function WorkoutView({
       fit.decayK,
       fit.wPrimeMortonJoules,
       fit.kSeconds,
+      fit.recoveryAlpha,
     )
   }, [workout, fit])
 

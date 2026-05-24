@@ -4,14 +4,41 @@ import { bandPower, mortonPowerAtDuration, powerFromSplit, solveSplitForDistance
 /**
  * Skiba integral W'bal model:
  *   Above CP: W'bal drops at rate (P - CP) J/s
- *   Below CP: W'bal recovers exponentially toward W'_max with
- *     τ = 546·exp(-0.01·D_CP) + 316 seconds, D_CP = CP − P_current
+ *   Below CP: W'bal recovers exponentially toward W'_max with τ(D_CP).
  *   Continuous-time solution over a step dt:
  *     work: W'bal ← W'bal - (P - CP)·dt
  *     rest: W'bal ← W'_max + (W'bal - W'_max)·exp(-dt/τ)
+ *
+ * τ is a linear blend of two published fits, weighted by α ∈ [0, 1]:
+ *   Skiba 2012   (α=0): τ = 546·exp(−0.01·D_CP) + 316
+ *   Bartram 2017 (α=1): τ = 2287.2 · D_CP^(−0.688)
+ * Bartram recovers W' ~5× faster at typical rest powers and matches elite
+ * cyclists' repeated supra-CP work; Skiba matches a broader, less-trained
+ * cohort. Intermediate α corresponds to athletes between the two cohorts
+ * (e.g., elite collegiate ≈ 0.3, national team ≈ 0.5).
  */
 
 export const DEFAULT_REST_POWER = 100
+export const DEFAULT_RECOVERY_ALPHA = 0
+
+// Bartram's power-law diverges as P → CP. Below this D_CP we clamp the
+// effective deficit so τ stays bounded; matches Bartram's own data range
+// (no observations below ~20W under CP). Skiba is bounded everywhere, so
+// the floor only kicks in for the Bartram component of the blend.
+const BARTRAM_MIN_D_CP = 20
+
+function recoveryTau(
+  alpha: number,
+  cpEffective: number,
+  currentPower: number,
+): number {
+  const dCp = cpEffective - currentPower
+  const tauSkiba = 546 * Math.exp(-0.01 * dCp) + 316
+  if (alpha <= 0) return tauSkiba
+  const tauBartram = 2287.2 * Math.pow(Math.max(BARTRAM_MIN_D_CP, dCp), -0.688)
+  if (alpha >= 1) return tauBartram
+  return (1 - alpha) * tauSkiba + alpha * tauBartram
+}
 
 // Lower bound for recovery-regime bisection. Avoids P=0 (which makes
 // splitFromPower return ∞ and distance intervals run for infinite time)
@@ -97,6 +124,7 @@ export function simulateWorkout(
   restPower = DEFAULT_REST_POWER,
   decayK = 0,
   initialWbal = wPrimeJoules,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): SimResult {
   const phases = expandPhases(workout, workPower, restPower)
   let wbal = initialWbal
@@ -119,7 +147,7 @@ export function simulateWorkout(
       if (phase.power > cpEff) {
         wbal -= (phase.power - cpEff) * dt
       } else {
-        const tau = 546 * Math.exp(-0.01 * (cpEff - phase.power)) + 316
+        const tau = recoveryTau(recoveryAlpha, cpEff, phase.power)
         const gap = wPrimeJoules - wbal
         wbal += gap * (1 - Math.exp(-dt / tau))
       }
@@ -180,6 +208,7 @@ function bisectPower(
   wPrimeMortonJoules = Infinity,
   kSeconds = 0,
   initialWbal = wPrimeJoules,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): number {
   const interval = workout.intervals[0]
   const ceilingW =
@@ -190,7 +219,9 @@ function bisectPower(
   let hi = ceilingW
   for (let iter = 0; iter < 80; iter++) {
     const mid = (lo + hi) / 2
-    const sim = simulateWorkout(workout, mid, cpWatts, wPrimeJoules, restPower, decayK, initialWbal)
+    const sim = simulateWorkout(
+      workout, mid, cpWatts, wPrimeJoules, restPower, decayK, initialWbal, recoveryAlpha,
+    )
     if (sim.minWbal < safetyJoules) hi = mid
     else lo = mid
     if (hi - lo < 0.01) break
@@ -218,6 +249,7 @@ function bisectPowerForTarget(
   kSeconds: number,
   initialWbal: number,
   targetWbal: number,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): number {
   const interval = subWorkout.intervals[0]
   const ceilingW =
@@ -226,7 +258,9 @@ function bisectPowerForTarget(
       : cpWatts + wPrimeJoules
 
   const run = (p: number) =>
-    simulateWorkout(subWorkout, p, cpWatts, wPrimeJoules, restPower, decayK, initialWbal).finalWbal
+    simulateWorkout(
+      subWorkout, p, cpWatts, wPrimeJoules, restPower, decayK, initialWbal, recoveryAlpha,
+    ).finalWbal
 
   // Drain branch search (P > CP).
   let drainLo = cpWatts + 0.01
@@ -279,6 +313,7 @@ function applyRestPhase(
   cpWatts: number,
   wPrimeJoules: number,
   restPower: number,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): number {
   if (interval.rest.kind === 'none') return startWbal
   const restSec = interval.rest.seconds
@@ -290,7 +325,7 @@ function applyRestPhase(
     if (restPower > cpWatts) {
       wbal -= (restPower - cpWatts) * dt
     } else {
-      const tau = 546 * Math.exp(-0.01 * (cpWatts - restPower)) + 316
+      const tau = recoveryTau(recoveryAlpha, cpWatts, restPower)
       const gap = wPrimeJoules - wbal
       wbal += gap * (1 - Math.exp(-dt / tau))
     }
@@ -316,6 +351,7 @@ export function computeIntervalBounds(
   decayK = 0,
   wPrimeMortonJoules = Infinity,
   kSeconds = 0,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): { minPct: number; maxPct: number; drainMaxPct: number; recoveryMinPct: number } {
   // Walk earlier locks to determine segStart / segStartWbal for the
   // sub-problem that ends at targetIdx.
@@ -331,6 +367,7 @@ export function computeIntervalBounds(
         cpWatts,
         wPrimeJoules,
         restPower,
+        recoveryAlpha,
       )
       segStart = i + 1
     }
@@ -357,6 +394,7 @@ export function computeIntervalBounds(
     restPower,
     decayK,
     segStartWbal,
+    recoveryAlpha,
   )
   const maxWbal = lazySim.finalWbal
 
@@ -371,6 +409,7 @@ export function computeIntervalBounds(
     restPower,
     decayK,
     segStartWbal,
+    recoveryAlpha,
   )
   const recoveryMinWbal = recMinSim.finalWbal
 
@@ -384,6 +423,7 @@ export function computeIntervalBounds(
     restPower,
     decayK,
     segStartWbal,
+    recoveryAlpha,
   )
   const drainMaxWbal = drainMaxSim.finalWbal
 
@@ -400,6 +440,8 @@ export function computeIntervalBounds(
       decayK,
       wPrimeMortonJoules,
       kSeconds,
+      undefined,
+      recoveryAlpha,
     )
   })
   const hardSim = simulateWorkout(
@@ -410,6 +452,7 @@ export function computeIntervalBounds(
     restPower,
     decayK,
     segStartWbal,
+    recoveryAlpha,
   )
   const minWbal = hardSim.finalWbal
 
@@ -441,6 +484,7 @@ function solveSubProblem(
   // Banded intervals have a fixed power (from bandPower). Unbanded entries are
   // undefined. Parallel to subWorkout.intervals.
   subBandPowers?: (number | undefined)[],
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): number[] {
   const N = subWorkout.intervals.length
   const bands = subBandPowers ?? new Array<number | undefined>(N).fill(undefined)
@@ -459,6 +503,7 @@ function solveSubProblem(
           kSeconds,
           initialWbal,
           criterion.wbal,
+          recoveryAlpha,
         ),
       ]
     }
@@ -473,6 +518,7 @@ function solveSubProblem(
         wPrimeMortonJoules,
         kSeconds,
         initialWbal,
+        recoveryAlpha,
       ),
     ]
   }
@@ -498,6 +544,8 @@ function solveSubProblem(
       decayK,
       wPrimeMortonJoules,
       kSeconds,
+      undefined,
+      recoveryAlpha,
     )
   })
 
@@ -518,7 +566,9 @@ function solveSubProblem(
   }
 
   const runPowers = (powers: number[]) =>
-    simulateWorkout(subWorkout, powers, cpWatts, wPrimeJoules, restPower, decayK, initialWbal)
+    simulateWorkout(
+      subWorkout, powers, cpWatts, wPrimeJoules, restPower, decayK, initialWbal, recoveryAlpha,
+    )
 
   if (criterion.type === 'safety') {
     // Standard minWbal ≥ safety. Higher α → lower minWbal (monotonic in drain
@@ -591,6 +641,7 @@ export function predictWorkout(
   decayK = 0,
   wPrimeMortonJoules = Infinity,
   kSeconds = 0,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
 ): WorkoutPrediction {
   const N = workout.intervals.length
 
@@ -633,6 +684,7 @@ export function predictWorkout(
       segStartWbal,
       criterion,
       subBandPowers,
+      recoveryAlpha,
     )
     for (let j = 0; j < subPowers.length; j++) {
       finalPowers[segStart + j] = subPowers[j]
@@ -648,12 +700,15 @@ export function predictWorkout(
         cpWatts,
         wPrimeJoules,
         restPower,
+        recoveryAlpha,
       )
       segStart = i + 1
     }
   }
 
-  const sim = simulateWorkout(workout, finalPowers, cpWatts, wPrimeJoules, restPower, decayK)
+  const sim = simulateWorkout(
+    workout, finalPowers, cpWatts, wPrimeJoules, restPower, decayK, undefined, recoveryAlpha,
+  )
 
   // Compute total WORK meters/time (for display) — excludes rests
   let totalWorkMeters = 0

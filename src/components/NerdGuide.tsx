@@ -183,18 +183,51 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           P ≤ CP:&nbsp; ΔW′<sub>bal</sub> = (W′ − W′<sub>bal</sub>) · (1 − e<sup>−Δt/τ</sup>).
         </p>
         <p>
-          The recovery time-constant <em>τ</em> (s) follows Skiba et al.
-          (2012)’s empirical fit to constant-power recovery trials:
+          The recovery time-constant <em>τ</em> (s) is a linear blend of
+          two published fits, controlled by a single scalar
+          <em>&nbsp;α</em>&nbsp;∈&nbsp;[0,&nbsp;1] carried on the
+          fitted profile:
         </p>
         <p className="eq">
-          τ(P) = 546 · exp(−0.01 · (CP − P)) + 316.
+          τ(P)&nbsp;=&nbsp;(1&minus;α)&nbsp;·&nbsp;τ<sub>Skiba</sub>(P)
+          &nbsp;+&nbsp;α&nbsp;·&nbsp;τ<sub>Bartram</sub>(P).
         </p>
         <p>
-          Practical readings: at rest (P ≈ 0) τ ≈ 600&nbsp;s,
-          so a minute of full rest refills roughly 10% of the gap;
-          at light paddle τ stretches to ~750&nbsp;s; at UT2 (0.75·CP)
-          τ is north of a thousand, so recovery during easy rowing
-          is meaningful but slow.
+          The two endpoint formulas:
+        </p>
+        <p className="eq">
+          τ<sub>Skiba</sub>(P) = 546 · exp(−0.01 · (CP − P)) + 316
+          &nbsp;&nbsp;(Skiba 2012, cycling/running mixed cohort)
+        </p>
+        <p className="eq">
+          τ<sub>Bartram</sub>(P) = 2287.2 · (CP − P)<sup>−0.688</sup>
+          &nbsp;&nbsp;(Bartram 2017, elite track cyclists)
+        </p>
+        <p>
+          Tier-derived α values: <strong>Recreational</strong> and{' '}
+          <strong>Competitive</strong> use α = 0 (pure Skiba —
+          conservative, matches a mixed-fitness cohort);{' '}
+          <strong>World-class</strong> uses α = 1 (pure Bartram —
+          fast recovery, matches elite repeated-effort data).
+          <strong> Custom</strong> exposes α as a slider so athletes
+          between the two cohorts (elite collegiate ≈ 0.3, national
+          team ≈ 0.5) can pick a middle ground. Intermediate α
+          isn't anchored to a specific published cohort — it's a
+          linear interpolation between two cohort-level fits.
+        </p>
+        <p>
+          Practical readings at full rest (P&nbsp;≈&nbsp;0): under
+          Skiba (α=0) τ ≈ 600&nbsp;s, so a minute refills ~10% of
+          the gap; under Bartram (α=1) τ ≈ 80&nbsp;s, refilling ~55%
+          in the same minute. The Bartram component's power-law
+          diverges as P&nbsp;→&nbsp;CP, so we floor the effective
+          D<sub>CP</sub> at 20&nbsp;W (matching the minimum
+          observation in Bartram's calibration set); the Skiba
+          component is bounded and untouched. α only affects
+          intermittent sets with sub-CP recovery — long continuous
+          pieces (2K, 6K, 60′) are governed entirely by CP and W′,
+          so the tier validation against Jensen and our collegiate
+          data is invariant under any α.
         </p>
       </section>
 
@@ -275,9 +308,11 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
             (negative splits, fly-and-die) isn’t modelled.
           </li>
           <li>
-            <strong>Skiba’s τ was fit on cycling and running.</strong> Rowing
-            recoveries may differ; we use the published formula because
-            no rowing-specific equivalent of comparable quality exists.
+            <strong>Both τ formulas were fit on cyclists, not rowers.</strong>{' '}
+            Bartram is the closer match in population (elite repeated
+            intermittent work) but rowing-specific recovery may still
+            differ at the margins; Bartram's own data also show high
+            inter-individual variance (R² ≈ 0.43 in the original fit).
           </li>
           <li>
             <strong>Single-day fatigue only.</strong> No multi-session
@@ -307,6 +342,20 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
             Skiba PF, Chidnok W, Vanhatalo A, Jones AM. <em>Modeling the
             expenditure and reconstitution of work capacity above critical
             power.</em> Med Sci Sports Exerc 2012; 44: 1526–1532.
+          </li>
+          <li>
+            Bartram JC, Thewlis D, Martin DT, Norton KI. <em>Accuracy of W′
+            recovery kinetics in high performance cyclists — modelling
+            intermittent work capacity.</em> Int J Sports Physiol Perform
+            2018; 13: 724–728. — τ = 2287.2·D<sub>CP</sub><sup>−0.688</sup>{' '}
+            for elite-cyclist repeated supra-CP work.
+          </li>
+          <li>
+            Caen K, Bourgois G, Stassijns E, Boone J. <em>Validating an
+            adjustment to the intermittent critical-power model for elite
+            cyclists.</em> Int J Sports Physiol Perform 2022; 17: 170–176.
+            — independent confirmation that Bartram beats Skiba on
+            intermittent team-pursuit data.
           </li>
           <li>
             Jensen K. <em>Test procedures for rowing.</em> FISA Coaches

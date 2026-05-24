@@ -22,7 +22,6 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
-type CustomMode = 'slider' | 'scores'
 type Tab = 'profile' | 'workouts'
 type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
@@ -35,8 +34,7 @@ type ViewState =
 const DEFAULTS = {
   twoKInput: '7:00',
   tier: 'competitive' as Tier,
-  customMode: 'scores' as CustomMode,
-  customRatio: 0.7,
+  customRecoveryAlpha: 0,
   sixKInput: '',
   savedWorkouts: [] as SavedWorkout[],
 }
@@ -70,8 +68,8 @@ function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
   const customized =
     (stored.twoKInput !== undefined && stored.twoKInput !== DEFAULTS.twoKInput) ||
     (stored.tier !== undefined && stored.tier !== DEFAULTS.tier) ||
-    (stored.customMode !== undefined && stored.customMode !== DEFAULTS.customMode) ||
-    (stored.customRatio !== undefined && stored.customRatio !== DEFAULTS.customRatio) ||
+    (stored.customRecoveryAlpha !== undefined &&
+      stored.customRecoveryAlpha !== DEFAULTS.customRecoveryAlpha) ||
     (stored.sixKInput !== undefined && stored.sixKInput !== DEFAULTS.sixKInput) ||
     (Array.isArray(stored.savedWorkouts) && stored.savedWorkouts.length > 0)
   return !customized
@@ -113,8 +111,8 @@ function initialState() {
   return {
     twoKInput: (src?.twoKInput as string) ?? DEFAULTS.twoKInput,
     tier: (src?.tier as Tier) ?? DEFAULTS.tier,
-    customMode: (src?.customMode as CustomMode) ?? DEFAULTS.customMode,
-    customRatio: (src?.customRatio as number) ?? DEFAULTS.customRatio,
+    customRecoveryAlpha:
+      (src?.customRecoveryAlpha as number) ?? DEFAULTS.customRecoveryAlpha,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
     savedWorkouts,
   }
@@ -130,8 +128,9 @@ function App() {
     return isFinite(t) && t > 0 ? formatSplit(t / 4) : ''
   })
   const [tier, setTier] = useState<Tier>(init.tier)
-  const [customMode, setCustomMode] = useState<CustomMode>(init.customMode)
-  const [customRatio, setCustomRatio] = useState(init.customRatio)
+  const [customRecoveryAlpha, setCustomRecoveryAlpha] = useState<number>(
+    init.customRecoveryAlpha,
+  )
   const [sixKInput, setSixKInput] = useState(init.sixKInput)
   const [sixKSplitInput, setSixKSplitInput] = useState(() => {
     const t = parseTime(init.sixKInput)
@@ -221,28 +220,34 @@ function App() {
 
   // Persist state
   useEffect(() => {
-    saveState({ twoKInput, tier, customMode, customRatio, sixKInput, savedWorkouts })
-  }, [twoKInput, tier, customMode, customRatio, sixKInput, savedWorkouts])
+    saveState({
+      twoKInput,
+      tier,
+      customRecoveryAlpha,
+      sixKInput,
+      savedWorkouts,
+    })
+  }, [twoKInput, tier, customRecoveryAlpha, sixKInput, savedWorkouts])
 
   // Derived profile
   const twoKSeconds = parseTime(twoKInput)
-  const usingScores = tier === 'custom' && customMode === 'scores'
-  const sixKSecondsRaw = usingScores && sixKInput ? parseTime(sixKInput) : NaN
+  const isCustom = tier === 'custom'
+  const sixKSecondsRaw = isCustom && sixKInput ? parseTime(sixKInput) : NaN
   const sixKValid =
     isFinite(sixKSecondsRaw) &&
     isFinite(twoKSeconds) &&
     sixKSecondsRaw > 3 * twoKSeconds
-  const sixKInvalid = usingScores && sixKInput !== '' && !sixKValid
+  const sixKInvalid = isCustom && sixKInput !== '' && !sixKValid
 
   const profile: AthleteProfile | null = useMemo(() => {
     if (!isFinite(twoKSeconds) || twoKSeconds < 300 || twoKSeconds > 900) return null
     return {
       twoKSeconds,
       tier,
-      customCpRatio: tier === 'custom' && customMode === 'slider' ? customRatio : undefined,
+      customRecoveryAlpha: isCustom ? customRecoveryAlpha : undefined,
       sixKSeconds: sixKValid ? sixKSecondsRaw : undefined,
     }
-  }, [twoKSeconds, tier, customMode, customRatio, sixKSecondsRaw, sixKValid])
+  }, [twoKSeconds, tier, isCustom, customRecoveryAlpha, sixKSecondsRaw, sixKValid])
 
   const fit = useMemo(() => (profile ? fitProfile(profile) : null), [profile])
 
@@ -270,7 +275,12 @@ function App() {
 
   // Profile share
   const handleProfileShare = async () => {
-    const url = buildShareUrl({ twoKInput, tier, customMode, customRatio, sixKInput })
+    const url = buildShareUrl({
+      twoKInput,
+      tier,
+      customRecoveryAlpha,
+      sixKInput,
+    })
     const ok = await copyToClipboard(url)
     if (ok) history.replaceState(null, '', url)
     setProfileShareStatus(ok ? 'copied' : 'error')
@@ -502,7 +512,9 @@ function App() {
                 </span>
                 {t !== 'custom' && <span className="tier-desc">{TIER_DEFS[t].description}</span>}
                 {t === 'custom' && (
-                  <span className="tier-desc">Personalize with a ratio or an actual 6K score.</span>
+                  <span className="tier-desc">
+                    Pin CP/W′ from a 6K score and choose a W′-recovery speed.
+                  </span>
                 )}
               </label>
             ))}
@@ -510,100 +522,89 @@ function App() {
 
           {tier === 'custom' && (
             <div className="custom-controls">
-              <div className="mode-toggle" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={customMode === 'slider'}
-                  className={customMode === 'slider' ? 'active' : ''}
-                  onClick={() => setCustomMode('slider')}
-                >
-                  Ratio slider
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={customMode === 'scores'}
-                  className={customMode === 'scores' ? 'active' : ''}
-                  onClick={() => setCustomMode('scores')}
-                >
-                  From 6K score
-                </button>
+              <div className="scores-inputs">
+                <div className="twok-inputs">
+                  <label className="field">
+                    <span>6K time (optional)</span>
+                    <input
+                      type="text"
+                      value={sixKInput}
+                      onChange={(e) => onSixKChange(e.target.value)}
+                      placeholder="e.g. 22:30"
+                    />
+                  </label>
+                  <label className="field">
+                    <span>6K split /500m</span>
+                    <input
+                      type="text"
+                      value={sixKSplitInput}
+                      onChange={(e) => onSixKSplitChange(e.target.value)}
+                      placeholder="m:ss.t"
+                    />
+                  </label>
+                </div>
+                {sixKInvalid ? (
+                  <p className="error">
+                    6K split must be slower than your 2K split (6K time &gt;{' '}
+                    {formatTime(3 * twoKSeconds)}).
+                  </p>
+                ) : sixKValid ? (
+                  <p className="hint">CP/W′ is fit from your (2K, 6K) pair.</p>
+                ) : (
+                  <p className="hint">
+                    Leave blank to inherit Competitive-tier CP/W′; add a 6K
+                    score to fit CP/W′ from your own data.
+                  </p>
+                )}
               </div>
 
-              {customMode === 'slider' ? (
-                <label className="field">
-                  <span>
-                    Fitness profile: <code>{customRatio.toFixed(2)}</code>
-                  </span>
-                  <div className="slider-with-marks">
-                    <input
-                      type="range"
-                      min="0.55"
-                      max="0.92"
-                      step="0.01"
-                      value={customRatio}
-                      onChange={(e) => setCustomRatio(Number(e.target.value))}
-                    />
-                    <div className="slider-marks" aria-hidden="true">
-                      {(['recreational', 'competitive', 'world-class'] as const).map((t) => {
-                        const r = TIER_DEFS[t].cpRatio
-                        const pct = ((r - 0.55) / (0.92 - 0.55)) * 100
-                        return (
-                          <div
-                            key={t}
-                            className="slider-mark"
-                            style={{ left: `${pct}%` }}
-                            title={`${TIER_DEFS[t].label}: ${r.toFixed(2)}`}
-                          >
-                            <span className="mark-tick" />
-                            <span className="mark-label">
-                              {TIER_DEFS[t].label}
-                              <br />
-                              <code>{r.toFixed(2)}</code>
-                            </span>
-                          </div>
-                        )
-                      })}
-                    </div>
+              <label className="field">
+                <span>
+                  W′ recovery speed: <code>{customRecoveryAlpha.toFixed(2)}</code>
+                </span>
+                <div className="slider-with-marks">
+                  <input
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={customRecoveryAlpha}
+                    onChange={(e) => setCustomRecoveryAlpha(Number(e.target.value))}
+                  />
+                  <div className="slider-marks" aria-hidden="true">
+                    {[
+                      { v: 0, label: 'Skiba' },
+                      { v: 1, label: 'Bartram' },
+                    ].map(({ v, label }) => (
+                      <div
+                        key={label}
+                        className="slider-mark"
+                        style={{
+                          left: `${v * 100}%`,
+                          // Edge marks: anchor label to the container edge so
+                          // the text doesn't spill outside the slider.
+                          transform: v === 0 ? 'translateX(0)' : v === 1 ? 'translateX(-100%)' : undefined,
+                          alignItems: v === 0 ? 'flex-start' : v === 1 ? 'flex-end' : undefined,
+                        }}
+                      >
+                        <span className="mark-tick" />
+                        <span className="mark-label">
+                          {label}
+                          <br />
+                          <code>{v.toFixed(2)}</code>
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                  <span className="hint">
-                    Slide toward "World-class" for a more aerobic profile (less fade
-                    on long pieces), toward "Recreational" for more.
-                  </span>
-                </label>
-              ) : (
-                <div className="scores-inputs">
-                  <div className="twok-inputs">
-                    <label className="field">
-                      <span>6K time</span>
-                      <input
-                        type="text"
-                        value={sixKInput}
-                        onChange={(e) => onSixKChange(e.target.value)}
-                        placeholder="e.g. 22:30"
-                      />
-                    </label>
-                    <label className="field">
-                      <span>6K split /500m</span>
-                      <input
-                        type="text"
-                        value={sixKSplitInput}
-                        onChange={(e) => onSixKSplitChange(e.target.value)}
-                        placeholder="m:ss.t"
-                      />
-                    </label>
-                  </div>
-                  {sixKInvalid ? (
-                    <p className="error">
-                      6K split must be slower than your 2K split (6K time &gt;{' '}
-                      {formatTime(3 * twoKSeconds)}).
-                    </p>
-                  ) : (
-                    <p className="hint">Your fitness profile is fit from these two tests.</p>
-                  )}
                 </div>
-              )}
+                <span className="hint">
+                  Controls how fast W′ refills during rests. Left (Skiba) fits a
+                  mixed-fitness cohort; right (Bartram) fits elite athletes and
+                  recovers ~5× faster. Slide between for athletes in the middle
+                  (e.g., elite collegiate ≈ 0.3, national team ≈ 0.5). Doesn't
+                  affect long continuous pieces like 2K or 6K.
+                </span>
+              </label>
             </div>
           )}
 

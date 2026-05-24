@@ -165,6 +165,7 @@ export function WorkoutBuilder({ fit, name, intervals, onChange, readOnly = fals
       fit.decayK,
       fit.wPrimeMortonJoules,
       fit.kSeconds,
+      fit.recoveryAlpha,
     )
   }, [workout, fit])
 
@@ -668,12 +669,12 @@ function computeAnaerobicEndpoints(
   const predAt = predictWorkout(
     probeWith({ band: 'AT' }),
     fit.cpWatts, fit.wPrimeJoules, undefined, 0,
-    fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds,
+    fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha,
   )
   const predMax = predictWorkout(
     probeWith({}),
     fit.cpWatts, fit.wPrimeJoules, undefined, 0,
-    fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds,
+    fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha,
   )
   const atEndPct = predAt.perIntervalWbalPercent[intervalIdx]
   const maxEndPct = predMax.perIntervalWbalPercent[intervalIdx]

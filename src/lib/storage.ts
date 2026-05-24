@@ -7,8 +7,7 @@ export interface SavedWorkout {
 export interface PersistedState {
   twoKInput: string
   tier: string
-  customMode: 'slider' | 'scores'
-  customRatio: number
+  customRecoveryAlpha?: number
   sixKInput: string
   savedWorkouts: SavedWorkout[]
 }

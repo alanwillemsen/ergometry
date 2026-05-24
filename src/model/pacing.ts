@@ -1,4 +1,10 @@
-import { TIER_DEFS, DEFAULT_CUSTOM_CP_RATIO, DEFAULT_CUSTOM_PEAK_RATIO, type Tier } from './tiers'
+import {
+  TIER_DEFS,
+  DEFAULT_CUSTOM_CP_RATIO,
+  DEFAULT_CUSTOM_PEAK_RATIO,
+  DEFAULT_CUSTOM_RECOVERY_ALPHA,
+  type Tier,
+} from './tiers'
 import type { Band } from './workouts'
 
 // Concept2's published relation: watts = 2.80 / (pace_in_seconds_per_meter)^3
@@ -81,7 +87,11 @@ export function mortonPowerAtDuration(
 export interface AthleteProfile {
   twoKSeconds: number
   tier: Tier
-  customCpRatio?: number
+  /**
+   * Sub-CP τ blend α ∈ [0, 1]. Only honoured when tier === 'custom';
+   * named tiers use their own α from TIER_DEFS.
+   */
+  customRecoveryAlpha?: number
   sixKSeconds?: number
   restPowerWatts?: number
 }
@@ -109,6 +119,13 @@ export interface FittedProfile {
    * Anchored at world-class (ratio 0.75, k = 0.04 — matches Jensen 60').
    */
   decayK: number
+  /**
+   * Sub-CP τ blend α ∈ [0, 1]: 0 = pure Skiba (slow recovery, mixed cohort),
+   * 1 = pure Bartram (fast recovery, elite cohort), in-between = linear
+   * interpolation of the two τ formulas at each rest power. Doesn't affect
+   * long-piece (2K, 6K, 60′) predictions — τ only enters during sub-CP rests.
+   */
+  recoveryAlpha: number
   source: 'tier' | 'tier+refinement' | 'custom'
 }
 
@@ -117,14 +134,25 @@ export function decayKForRatio(cpRatio: number): number {
   return DECAY_COEFF * Math.max(0, 1 - cpRatio)
 }
 
-export function cpRatioForTier(tier: Tier, customCpRatio?: number): number {
-  if (tier === 'custom') return customCpRatio ?? DEFAULT_CUSTOM_CP_RATIO
+export function cpRatioForTier(tier: Tier): number {
+  if (tier === 'custom') return DEFAULT_CUSTOM_CP_RATIO
   return TIER_DEFS[tier].cpRatio
 }
 
 export function peakRatioForTier(tier: Tier): number {
   if (tier === 'custom') return DEFAULT_CUSTOM_PEAK_RATIO
   return TIER_DEFS[tier].peakRatio
+}
+
+export function recoveryAlphaForTier(
+  tier: Tier,
+  customRecoveryAlpha?: number,
+): number {
+  if (tier === 'custom') {
+    const a = customRecoveryAlpha ?? DEFAULT_CUSTOM_RECOVERY_ALPHA
+    return Math.max(0, Math.min(1, a))
+  }
+  return TIER_DEFS[tier].recoveryAlpha
 }
 
 // Morton k from tier ratios: k = t_2K · (1−r) / (rp−1).
@@ -174,7 +202,7 @@ export function fitLinearCPWPrime(
 }
 
 export function fitProfile(profile: AthleteProfile): FittedProfile {
-  const ratio = cpRatioForTier(profile.tier, profile.customCpRatio)
+  const ratio = cpRatioForTier(profile.tier)
   const peakRatio = peakRatioForTier(profile.tier)
   const twoKSplit = profile.twoKSeconds / 4
   const p2k = powerFromSplit(twoKSplit)
@@ -215,6 +243,7 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
     wPrimeMortonJoules,
     kSeconds,
     decayK: decayKForRatio(cpRatioActual),
+    recoveryAlpha: recoveryAlphaForTier(profile.tier, profile.customRecoveryAlpha),
     source,
   }
 }

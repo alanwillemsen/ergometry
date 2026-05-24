@@ -120,7 +120,7 @@ describe('fitProfile', () => {
     expect(fit.source).toBe('tier+refinement')
   })
   it('custom tier reported as custom source', () => {
-    const fit = fitProfile({ twoKSeconds: 420, tier: 'custom', customCpRatio: 0.9 })
+    const fit = fitProfile({ twoKSeconds: 420, tier: 'custom' })
     expect(fit.source).toBe('custom')
   })
   it('decayK scales with aerobic fraction', () => {
@@ -131,6 +131,24 @@ describe('fitProfile', () => {
     expect(comp.decayK).toBeLessThan(rec.decayK)
     // world-class ratio 0.75 → k = 0.16 × 0.25 = 0.04
     expect(wc.decayK).toBeCloseTo(0.04, 3)
+  })
+  it('recoveryAlpha: only World-class uses Bartram (α=1); other tiers use Skiba (α=0)', () => {
+    const wc = fitProfile({ twoKSeconds: 420, tier: 'world-class' })
+    const comp = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+    const rec = fitProfile({ twoKSeconds: 420, tier: 'recreational' })
+    expect(wc.recoveryAlpha).toBe(1)
+    expect(comp.recoveryAlpha).toBe(0)
+    expect(rec.recoveryAlpha).toBe(0)
+  })
+  it('recoveryAlpha: custom tier honours customRecoveryAlpha, clamped to [0,1]', () => {
+    const mid = fitProfile({ twoKSeconds: 420, tier: 'custom', customRecoveryAlpha: 0.4 })
+    expect(mid.recoveryAlpha).toBe(0.4)
+    const lo = fitProfile({ twoKSeconds: 420, tier: 'custom', customRecoveryAlpha: -0.5 })
+    expect(lo.recoveryAlpha).toBe(0)
+    const hi = fitProfile({ twoKSeconds: 420, tier: 'custom', customRecoveryAlpha: 1.5 })
+    expect(hi.recoveryAlpha).toBe(1)
+    const defaulted = fitProfile({ twoKSeconds: 420, tier: 'custom' })
+    expect(defaulted.recoveryAlpha).toBe(0)
   })
 })
 

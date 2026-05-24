@@ -418,6 +418,55 @@ describe('predictWorkout — mixed intervals', () => {
     expect(powerFromSplit(pred.perIntervalSplitsSeconds[2])).toBeGreaterThan(comp.cpWatts)
   })
 
+  it('higher α (Bartram-side) predicts faster pace on the canonical 40/20×20 set', () => {
+    // 40\" on / 20\" off × 20 is recovery-bound: minWbal binds long before the
+    // Morton ceiling. Increasing α blends in Bartram's faster τ, so per-rest
+    // recovery grows and sustainable work power climbs. We also expect the
+    // blended midpoint to land strictly between the two endpoints (monotone
+    // in α).
+    const twoKSeconds = 420
+    const twoKSplit = twoKSeconds / 4 // 105s = 1:45
+    const fit = fitProfile({ twoKSeconds, tier: 'competitive' })
+    const workout: Workout = w(
+      '40/20 x 20',
+      rep(20, {
+        work: { kind: 'duration', seconds: 40 },
+        rest: { kind: 'duration', seconds: 20 },
+      }),
+    )
+    const at = (alpha: number) =>
+      predictWorkout(
+        workout, fit.cpWatts, fit.wPrimeJoules, undefined, 0,
+        fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds, alpha,
+      )
+    const skiba = at(0)
+    const mid = at(0.5)
+    const bartram = at(1)
+    expect(bartram.avgSplitSeconds).toBeLessThan(mid.avgSplitSeconds)
+    expect(mid.avgSplitSeconds).toBeLessThan(skiba.avgSplitSeconds)
+    // Skiba (α=0) lands within 5s/500m of 2K split (close to the coaching anchor)
+    expect(Math.abs(skiba.avgSplitSeconds - twoKSplit)).toBeLessThan(5)
+    // Bartram (α=1) is faster than 2K split — coaching rule is the conservative floor
+    expect(bartram.avgSplitSeconds).toBeLessThan(twoKSplit)
+  })
+
+  it('recoveryAlpha does not affect continuous pieces (2K)', () => {
+    // τ only matters for sub-CP phases; a no-rest piece is identical under any α.
+    // Locks down the property that long-piece tier validation is invariant
+    // under the Skiba ↔ Bartram blend.
+    const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+    const workout: Workout = w('2K', [
+      { work: { kind: 'distance', meters: 2000 }, rest: { kind: 'none' } },
+    ])
+    const at = (alpha: number) =>
+      predictWorkout(
+        workout, fit.cpWatts, fit.wPrimeJoules, undefined, 0,
+        fit.decayK, fit.wPrimeMortonJoules, fit.kSeconds, alpha,
+      )
+    expect(at(1).avgSplitSeconds).toBeCloseTo(at(0).avgSplitSeconds, 3)
+    expect(at(0.5).avgSplitSeconds).toBeCloseTo(at(0).avgSplitSeconds, 3)
+  })
+
   it('per-interval + avg split are numerically consistent with total meters/time', () => {
     const mixed = w('pyramid', [
       ...rep(2, { work: { kind: 'distance', meters: 1000 }, rest: { kind: 'duration', seconds: 180 } }),

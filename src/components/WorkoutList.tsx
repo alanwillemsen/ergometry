@@ -59,6 +59,7 @@ export function WorkoutList({
             fit.decayK,
             fit.wPrimeMortonJoules,
             fit.kSeconds,
+            fit.recoveryAlpha,
           ),
         )
       }
@@ -84,6 +85,7 @@ export function WorkoutList({
               fit.decayK,
               fit.wPrimeMortonJoules,
               fit.kSeconds,
+              fit.recoveryAlpha,
             )
           : null,
       )
