@@ -8,6 +8,7 @@ export interface PersistedState {
   twoKInput: string
   tier: string
   customRecoveryAlpha?: number
+  customPeakPowerInput?: string
   sixKInput: string
   savedWorkouts: SavedWorkout[]
 }

@@ -336,7 +336,7 @@ describe('predictWorkout — mixed intervals', () => {
   })
 
   // Competitive 7:00 rower, fitted via the app's own profile pipeline so CP,
-  // W', Morton W'_M and k are all internally consistent (rp=1.8, r=0.70).
+  // W', Morton W'_M and k are all internally consistent (rp=2.3, r=0.70).
   const comp = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
 
   it('bandPower: UT2/UT1/AT are 0.75/0.90/1.00 of CP', () => {

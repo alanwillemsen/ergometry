@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fitProfile, type AthleteProfile } from './model/pacing'
+import { fitProfile, powerFromSplit, type AthleteProfile } from './model/pacing'
 import { TIER_DEFS, type Tier } from './model/tiers'
 import { parseTime, formatTime, formatSplit } from './lib/time'
 import { TierInsight } from './components/TierInsight'
@@ -35,6 +35,7 @@ const DEFAULTS = {
   twoKInput: '7:00',
   tier: 'competitive' as Tier,
   customRecoveryAlpha: 0,
+  customPeakPowerInput: '',
   sixKInput: '',
   savedWorkouts: [] as SavedWorkout[],
 }
@@ -70,6 +71,8 @@ function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
     (stored.tier !== undefined && stored.tier !== DEFAULTS.tier) ||
     (stored.customRecoveryAlpha !== undefined &&
       stored.customRecoveryAlpha !== DEFAULTS.customRecoveryAlpha) ||
+    (stored.customPeakPowerInput !== undefined &&
+      stored.customPeakPowerInput !== DEFAULTS.customPeakPowerInput) ||
     (stored.sixKInput !== undefined && stored.sixKInput !== DEFAULTS.sixKInput) ||
     (Array.isArray(stored.savedWorkouts) && stored.savedWorkouts.length > 0)
   return !customized
@@ -113,6 +116,8 @@ function initialState() {
     tier: (src?.tier as Tier) ?? DEFAULTS.tier,
     customRecoveryAlpha:
       (src?.customRecoveryAlpha as number) ?? DEFAULTS.customRecoveryAlpha,
+    customPeakPowerInput:
+      (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
     savedWorkouts,
   }
@@ -130,6 +135,9 @@ function App() {
   const [tier, setTier] = useState<Tier>(init.tier)
   const [customRecoveryAlpha, setCustomRecoveryAlpha] = useState<number>(
     init.customRecoveryAlpha,
+  )
+  const [customPeakPowerInput, setCustomPeakPowerInput] = useState<string>(
+    init.customPeakPowerInput,
   )
   const [sixKInput, setSixKInput] = useState(init.sixKInput)
   const [sixKSplitInput, setSixKSplitInput] = useState(() => {
@@ -224,10 +232,11 @@ function App() {
       twoKInput,
       tier,
       customRecoveryAlpha,
+      customPeakPowerInput,
       sixKInput,
       savedWorkouts,
     })
-  }, [twoKInput, tier, customRecoveryAlpha, sixKInput, savedWorkouts])
+  }, [twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, savedWorkouts])
 
   // Derived profile
   const twoKSeconds = parseTime(twoKInput)
@@ -238,6 +247,21 @@ function App() {
     isFinite(twoKSeconds) &&
     sixKSecondsRaw > 3 * twoKSeconds
   const sixKInvalid = isCustom && sixKInput !== '' && !sixKValid
+  // Peak power validated against P_2K — must exceed it to make Morton sense.
+  const customPeakPowerRaw =
+    isCustom && customPeakPowerInput.trim() !== ''
+      ? Number(customPeakPowerInput)
+      : NaN
+  const p2kForValidation = isFinite(twoKSeconds)
+    ? powerFromSplit(twoKSeconds / 4)
+    : NaN
+  const customPeakPowerValid =
+    isFinite(customPeakPowerRaw) &&
+    customPeakPowerRaw > 0 &&
+    customPeakPowerRaw < 3000 &&
+    (!isFinite(p2kForValidation) || customPeakPowerRaw > p2kForValidation)
+  const customPeakPowerInvalid =
+    isCustom && customPeakPowerInput.trim() !== '' && !customPeakPowerValid
 
   const profile: AthleteProfile | null = useMemo(() => {
     if (!isFinite(twoKSeconds) || twoKSeconds < 300 || twoKSeconds > 900) return null
@@ -245,9 +269,20 @@ function App() {
       twoKSeconds,
       tier,
       customRecoveryAlpha: isCustom ? customRecoveryAlpha : undefined,
+      customPeakPowerWatts:
+        isCustom && customPeakPowerValid ? customPeakPowerRaw : undefined,
       sixKSeconds: sixKValid ? sixKSecondsRaw : undefined,
     }
-  }, [twoKSeconds, tier, isCustom, customRecoveryAlpha, sixKSecondsRaw, sixKValid])
+  }, [
+    twoKSeconds,
+    tier,
+    isCustom,
+    customRecoveryAlpha,
+    customPeakPowerValid,
+    customPeakPowerRaw,
+    sixKSecondsRaw,
+    sixKValid,
+  ])
 
   const fit = useMemo(() => (profile ? fitProfile(profile) : null), [profile])
 
@@ -279,6 +314,7 @@ function App() {
       twoKInput,
       tier,
       customRecoveryAlpha,
+      customPeakPowerInput,
       sixKInput,
     })
     const ok = await copyToClipboard(url)
@@ -513,7 +549,8 @@ function App() {
                 {t !== 'custom' && <span className="tier-desc">{TIER_DEFS[t].description}</span>}
                 {t === 'custom' && (
                   <span className="tier-desc">
-                    Pin CP/W′ from a 6K score and choose a W′-recovery speed.
+                    Pin CP/W′ from a 6K score, anchor the sprint ceiling to a
+                    measured peak power, and choose a W′-recovery speed.
                   </span>
                 )}
               </label>
@@ -557,6 +594,34 @@ function App() {
                   </p>
                 )}
               </div>
+
+              <label className="field">
+                <span>Peak stroke power (W, optional)</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={customPeakPowerInput}
+                  onChange={(e) => setCustomPeakPowerInput(e.target.value)}
+                  placeholder="e.g. 950"
+                />
+                {customPeakPowerInvalid ? (
+                  <span className="error">
+                    Peak power must exceed your 2K power (
+                    {isFinite(p2kForValidation) ? `${p2kForValidation.toFixed(0)} W` : '—'}
+                    ) and be under 3000 W.
+                  </span>
+                ) : (
+                  <span className="hint">
+                    Highest single-stroke watts from a 5-stroke max effort
+                    (3-5 warmup strokes to spin the flywheel, then 5 all-out;
+                    read the largest PM5 Watts number). Anchors the Morton
+                    ceiling P<sub>peak</sub> at your measured value — leave
+                    blank to inherit the tier default (P<sub>peak</sub> ≈ 2.3
+                    × P<sub>2K</sub>). Only affects short reps (~&lt;30 s);
+                    long pieces unchanged.
+                  </span>
+                )}
+              </label>
 
               <label className="field">
                 <span>

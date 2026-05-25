@@ -92,6 +92,15 @@ export interface AthleteProfile {
    * named tiers use their own α from TIER_DEFS.
    */
   customRecoveryAlpha?: number
+  /**
+   * Measured 5-stroke peak power (W) from a PM5 force-curve test. Only
+   * honoured when tier === 'custom'. When provided, the Morton ceiling's
+   * P_peak asymptote is anchored to this value (peakRatio = pPeak / P_2K)
+   * instead of the tier default — useful for athletes whose sprint reserve
+   * doesn't match the tier mean (powerful rower with modest 2K, or vice
+   * versa). Doesn't affect long-piece predictions, only short reps (~<30 s).
+   */
+  customPeakPowerWatts?: number
   sixKSeconds?: number
   restPowerWatts?: number
 }
@@ -139,8 +148,30 @@ export function cpRatioForTier(tier: Tier): number {
   return TIER_DEFS[tier].cpRatio
 }
 
-export function peakRatioForTier(tier: Tier): number {
-  if (tier === 'custom') return DEFAULT_CUSTOM_PEAK_RATIO
+// Per-tier peakRatio, with an optional Custom-tier override derived from a
+// measured 5-stroke peak power (W). Named tiers ignore the override.
+export function peakRatioForTier(
+  tier: Tier,
+  twoKSeconds?: number,
+  customPeakPowerWatts?: number,
+): number {
+  if (tier === 'custom') {
+    if (
+      twoKSeconds !== undefined &&
+      customPeakPowerWatts !== undefined &&
+      isFinite(twoKSeconds) &&
+      isFinite(customPeakPowerWatts) &&
+      twoKSeconds > 0 &&
+      customPeakPowerWatts > 0
+    ) {
+      const p2k = powerFromSplit(twoKSeconds / 4)
+      // Clamp above 1 so k stays positive in mortonKFromRatios; an unmeasured
+      // / nonsensical peak (≤ P_2K) silently falls back to the tier default.
+      const ratio = customPeakPowerWatts / p2k
+      if (ratio > 1) return ratio
+    }
+    return DEFAULT_CUSTOM_PEAK_RATIO
+  }
   return TIER_DEFS[tier].peakRatio
 }
 
@@ -203,7 +234,11 @@ export function fitLinearCPWPrime(
 
 export function fitProfile(profile: AthleteProfile): FittedProfile {
   const ratio = cpRatioForTier(profile.tier)
-  const peakRatio = peakRatioForTier(profile.tier)
+  const peakRatio = peakRatioForTier(
+    profile.tier,
+    profile.twoKSeconds,
+    profile.customPeakPowerWatts,
+  )
   const twoKSplit = profile.twoKSeconds / 4
   const p2k = powerFromSplit(twoKSplit)
 
@@ -232,8 +267,8 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
   }
 
   // Morton ceiling params: W'_M is sized so that P(t_2K) = P_2K exactly using
-  // the same CP. The peakRatio is taken from the tier (not re-fitted from 6K),
-  // since a single additional 6K point doesn't constrain the sprint end.
+  // the same CP. peakRatio comes from the tier (or a Custom-tier measured
+  // peak-power override) — a single 6K point doesn't constrain the sprint end.
   const kSeconds = mortonKFromRatios(profile.twoKSeconds, cpRatioActual, peakRatio)
   const wPrimeMortonJoules = (p2k - cpWatts) * (profile.twoKSeconds + kSeconds)
 
