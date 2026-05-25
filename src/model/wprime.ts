@@ -14,8 +14,10 @@ import { bandPower, mortonPowerAtDuration, powerFromSplit, solveSplitForDistance
  *   Bartram 2017 (α=1): τ = 2287.2 · D_CP^(−0.688)
  * Bartram recovers W' ~5× faster at typical rest powers and matches elite
  * cyclists' repeated supra-CP work; Skiba matches a broader, less-trained
- * cohort. Intermediate α corresponds to athletes between the two cohorts
- * (e.g., elite collegiate ≈ 0.3, national team ≈ 0.5).
+ * cohort. Only the endpoints are anchored to published data — any
+ * intermediate α is a linear interpolation between cohort-level fits, not
+ * a measured mid-cohort. Treat α as a tunable knob calibrated to observed
+ * athlete performance (e.g., does 40/20×20 land at 2K pace?).
  */
 
 export const DEFAULT_REST_POWER = 100

@@ -209,11 +209,14 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           conservative, matches a mixed-fitness cohort);{' '}
           <strong>World-class</strong> uses α = 1 (pure Bartram —
           fast recovery, matches elite repeated-effort data).
-          <strong> Custom</strong> exposes α as a slider so athletes
-          between the two cohorts (elite collegiate ≈ 0.3, national
-          team ≈ 0.5) can pick a middle ground. Intermediate α
-          isn't anchored to a specific published cohort — it's a
-          linear interpolation between two cohort-level fits.
+          <strong> Custom</strong> exposes α as a slider, but only
+          the endpoints are anchored to published data — any
+          intermediate α is a linear interpolation between two
+          cohort-level fits, not a measured mid-cohort. Treat the
+          slider as a tunable knob to match observed performance
+          (e.g., does this athlete's 40/20×20 actually land at 2K
+          pace?), not a dial with a "correct" value for a given
+          athlete category.
         </p>
         <p>
           Practical readings at full rest (P&nbsp;≈&nbsp;0): under

@@ -600,9 +600,10 @@ function App() {
                 <span className="hint">
                   Controls how fast W′ refills during rests. Left (Skiba) fits a
                   mixed-fitness cohort; right (Bartram) fits elite athletes and
-                  recovers ~5× faster. Slide between for athletes in the middle
-                  (e.g., elite collegiate ≈ 0.3, national team ≈ 0.5). Doesn't
-                  affect long continuous pieces like 2K or 6K.
+                  recovers ~5× faster. Only the endpoints are anchored to
+                  published data — slide between to tune to your own
+                  observations (e.g., what α makes 40/20×20 land at your 2K
+                  pace?). Doesn't affect long continuous pieces like 2K or 6K.
                 </span>
               </label>
             </div>
