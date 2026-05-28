@@ -510,7 +510,7 @@ function App() {
         <summary>How it works</summary>
         <ol>
           <li>
-            <strong>Profile</strong> — enter your 2K and pick a tier (or customize from a 6K).
+            <strong>Profile</strong> — enter your 2K and pick a tier. Got a recent, all-out 6K? Use <em>Custom</em> — it fits your pace-fade from real data instead of a population average.
           </li>
           <li>
             <strong>Workouts</strong> — see predicted splits for presets, or add your own. Tap a saved card to edit it.
@@ -595,8 +595,10 @@ function App() {
                 {t !== 'custom' && <span className="tier-desc">{TIER_DEFS[t].description}</span>}
                 {t === 'custom' && (
                   <span className="tier-desc">
-                    Pin CP/W′ from a 6K score, anchor the sprint ceiling to a
-                    measured peak power, and choose a W′-recovery speed.
+                    Best with a recent, all-out 6K — fits your CP/W′ from real
+                    data instead of a tier average (a paced or soft 6K hurts
+                    more than it helps). Also lets you anchor the sprint ceiling
+                    to a measured peak power and tune W′-recovery speed.
                   </span>
                 )}
               </label>
