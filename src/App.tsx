@@ -23,13 +23,24 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
 type Tab = 'profile' | 'workouts'
+type Route = Tab | 'nerd'
 type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
   | { kind: 'edit'; id: string }
   | { kind: 'view-saved'; id: string }
   | { kind: 'view-preset'; presetId: string }
-  | { kind: 'nerd' }
   | null
+
+function routeFromPath(pathname: string): Route | null {
+  if (pathname === '/profile') return 'profile'
+  if (pathname === '/workouts') return 'workouts'
+  if (pathname === '/nerdsplanation') return 'nerd'
+  return null
+}
+
+function pathForRoute(r: Route): string {
+  return r === 'nerd' ? '/nerdsplanation' : `/${r}`
+}
 
 const DEFAULTS = {
   twoKInput: '7:00',
@@ -149,15 +160,42 @@ function App() {
   const [savedWorkouts, setSavedWorkouts] = useState<SavedWorkout[]>(init.savedWorkouts)
   const [shareStatuses, setShareStatuses] = useState<Record<string, 'copied' | 'error'>>({})
 
-  // UI state
-  const [activeTab, setActiveTab] = useState<Tab>(() =>
-    isFirstTimeLike(loadState()) ? 'profile' : 'workouts',
-  )
+  // UI state — `route` is the URL-bound page (profile, workouts, nerdsplanation).
+  // `activeTab` is the currently-active tab; equals route when route is a tab,
+  // and is preserved as a fallback target when route is 'nerd' (so closing the
+  // NerdGuide returns to the tab the user was on).
+  const initialRoute: Route = useMemo(() => {
+    const r = routeFromPath(location.pathname)
+    if (r) return r
+    return isFirstTimeLike(loadState()) ? 'profile' : 'workouts'
+  }, [])
+  const [route, setRouteState] = useState<Route>(initialRoute)
+  const [lastTab, setLastTab] = useState<Tab>(initialRoute === 'nerd' ? 'profile' : initialRoute)
+  const activeTab: Tab = route === 'nerd' ? lastTab : route
   const [view, setViewRaw] = useState<ViewState>(null)
   const viewKeyRef = useRef<string | null>(null)
   const popGuardRef = useRef(false)
   const pm5 = usePM5()
   const concept2 = useConcept2()
+
+  // Push a URL change for tab/nerd navigation and update local state.
+  // No-op when already on the target route.
+  const navigate = useCallback((target: Route) => {
+    if (target === route) return
+    history.pushState(null, '', pathForRoute(target) + location.search)
+    if (target !== 'nerd') setLastTab(target)
+    setRouteState(target)
+  }, [route])
+
+  // On mount, if the URL doesn't already reflect a known route (e.g. user
+  // landed on `/` or a legacy share URL with no path), rewrite it so the bar
+  // matches the visible page — making the link copyable as-is.
+  useEffect(() => {
+    if (routeFromPath(location.pathname) !== route) {
+      history.replaceState(null, '', pathForRoute(route) + location.search + location.hash)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // setView wraps the raw setter with history-stack management. Only the
   // first transition from null→view pushes a history entry; subsequent mode
@@ -185,6 +223,12 @@ function App() {
 
   useEffect(() => {
     const handlePop = (e: PopStateEvent) => {
+      // Always sync route from the current URL — covers back/forward between
+      // /profile, /workouts, and /nerdsplanation.
+      const r = routeFromPath(location.pathname)
+        ?? (isFirstTimeLike(loadState()) ? 'profile' : 'workouts')
+      if (r !== 'nerd') setLastTab(r)
+      setRouteState(r)
       if (popGuardRef.current) return
       if (!e.state?.viewKey) {
         viewKeyRef.current = null
@@ -208,7 +252,9 @@ function App() {
     sharedHandledRef.current = true
     const w = readHashWorkout()
     if (!w) return
-    history.replaceState(null, '', location.pathname)
+    // Strip the share hash and pin the path to /workouts so the visible URL
+    // reflects what's on screen (a saved workout, viewed via the Workouts tab).
+    history.replaceState(null, '', pathForRoute('workouts'))
     const incoming = w.intervals as EditableInterval[]
     const fp = fingerprintWorkout(w.name, incoming)
     const existing = savedWorkouts.find((sw) => {
@@ -219,8 +265,9 @@ function App() {
     if (!existing) {
       setSavedWorkouts((prev) => [{ id, name: w.name, intervals: incoming }, ...prev])
     }
+    setLastTab('workouts')
+    setRouteState('workouts')
     setView({ kind: 'view-saved', id })
-    setActiveTab('workouts')
     // savedWorkouts is read once on mount — re-running this on changes would
     // re-open the share on every edit. Refs preserve our one-shot intent.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -386,9 +433,6 @@ function App() {
 
   const renderView = () => {
     if (!view) return null
-    if (view.kind === 'nerd') {
-      return <NerdGuide onClose={() => setView(null)} />
-    }
     if (view.kind === 'edit' || view.kind === 'view-saved') {
       const w = savedWorkouts.find((sw) => sw.id === view.id)
       if (!w) return null
@@ -455,7 +499,9 @@ function App() {
         <p>Predict splits for any erg workout.</p>
       </header>
 
-      {view ? renderView() : (<>
+      {route === 'nerd' ? (
+        <NerdGuide onClose={() => { history.back() }} />
+      ) : view ? renderView() : (<>
       <details
         className="how-it-works"
         open={helpOpen}
@@ -477,7 +523,7 @@ function App() {
           <button
             type="button"
             className="link-button nerd-link"
-            onClick={() => setView({ kind: 'nerd' })}
+            onClick={() => navigate('nerd')}
           >
             Nerdsplanation →
           </button>
@@ -491,7 +537,7 @@ function App() {
           role="tab"
           aria-selected={activeTab === 'profile'}
           className={`tab-btn${activeTab === 'profile' ? ' active' : ''}`}
-          onClick={() => setActiveTab('profile')}
+          onClick={() => navigate('profile')}
         >
           Profile
         </button>
@@ -499,7 +545,7 @@ function App() {
           role="tab"
           aria-selected={activeTab === 'workouts'}
           className={`tab-btn${activeTab === 'workouts' ? ' active' : ''}`}
-          onClick={() => setActiveTab('workouts')}
+          onClick={() => navigate('workouts')}
         >
           Workouts
         </button>
