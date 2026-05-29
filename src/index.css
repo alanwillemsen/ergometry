@@ -745,6 +745,16 @@ code {
 }
 .app-footer p { margin: 0; }
 .app-footer code { font-size: 11px; }
+.footer-links { margin-top: 6px; }
+.footer-links a {
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 1px solid var(--border);
+}
+.footer-links a:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
 
 /* Custom tier controls */
 .custom-controls {

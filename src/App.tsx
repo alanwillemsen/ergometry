@@ -756,6 +756,15 @@ function App() {
 
       <footer className="app-footer">
         <p>Predictions are estimates — your own pace is the ground truth.</p>
+        <p className="footer-links">
+          <a
+            href="https://github.com/alanwillemsen/ergometry"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Source on GitHub
+          </a>
+        </p>
       </footer>
     </div>
   )
