@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
 import type { PM5State, PM5Status } from '../lib/pm5State'
 import type { Concept2State } from '../lib/concept2State'
+import { isIOS, webBluetoothSupported } from '../lib/platform'
 import { RowingDisplay } from './RowingDisplay'
 
 export interface PM5ControlsProps {
@@ -40,6 +41,11 @@ export function PM5Controls({ workout, prediction, pm5, concept2 }: PM5ControlsP
   const connected =
     pm5.status === 'ready' || pm5.status === 'uploading' || pm5.status === 'done'
 
+  // iPhone/iPad Safari has no Web Bluetooth, so the PM5 can't be reached at all.
+  // Bluefy is a WebKit browser that adds the API — point iOS users there rather
+  // than letting them tap a Connect button that throws.
+  const needsBluefy = isIOS() && !webBluetoothSupported()
+
   // Wipe any prior Logbook upload state before starting a new send — otherwise
   // a second workout in the same session inherits the first run's
   // 'upload-done' status and the upload button stays disabled.
@@ -52,7 +58,24 @@ export function PM5Controls({ workout, prediction, pm5, concept2 }: PM5ControlsP
   return (
     <>
       <div className="pm5-panel">
-        {(pm5.status === 'idle' || pm5.status === 'error') && (
+        {needsBluefy && (
+          <div className="pm5-cta">
+            <p className="pm5-hint">
+              Safari on iPhone can't connect to the PM5 over Bluetooth. Open this
+              page in{' '}
+              <a
+                href="https://apps.apple.com/app/bluefy-web-ble-browser/id1492822055"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Bluefy
+              </a>{' '}
+              — a free browser with Web Bluetooth — to upload workouts to your erg.
+            </p>
+          </div>
+        )}
+
+        {!needsBluefy && (pm5.status === 'idle' || pm5.status === 'error') && (
           <div className="pm5-cta">
             <button
               type="button"

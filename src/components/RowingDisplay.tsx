@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { PM5Connection, PM5Telemetry } from '../lib/pm5'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
 import { formatSplit, formatDuration } from '../lib/time'
+import { fullscreenSupported } from '../lib/platform'
 import type { Concept2State } from '../lib/concept2State'
 
 export interface RowingDisplayProps {
@@ -237,7 +238,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, onClose, on
       >
         ×
       </button>
-      {!isFullscreen && (
+      {!isFullscreen && fullscreenSupported() && (
         <button
           type="button"
           className="rd-enter-fs"
