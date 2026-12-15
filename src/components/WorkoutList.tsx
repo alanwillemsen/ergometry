@@ -16,7 +16,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import type { FittedProfile } from '../model/pacing'
-import { predictWorkout } from '../model/wprime'
+import { predictForFit } from '../model/wprime'
 import { PRESET_GROUPS } from '../model/presets'
 import { WorkoutCard, type WorkoutCardProps } from './WorkoutCard'
 import { buildWorkoutFromIntervals, type EditableInterval } from './WorkoutBuilder'
@@ -50,17 +50,7 @@ export function WorkoutList({
       for (const w of group.workouts) {
         map.set(
           w.id,
-          predictWorkout(
-            w,
-            fit.cpWatts,
-            fit.wPrimeJoules,
-            undefined,
-            0,
-            fit.decayK,
-            fit.wPrimeMortonJoules,
-            fit.kSeconds,
-            fit.recoveryAlpha,
-          ),
+          predictForFit(w, fit),
         )
       }
     }
@@ -72,23 +62,8 @@ export function WorkoutList({
     for (const sw of savedWorkouts) {
       if (!fit) { map.set(sw.id, null); continue }
       const intervals = readWorkoutIntervals(sw) as EditableInterval[]
-      const w = buildWorkoutFromIntervals(sw.name, intervals)
-      map.set(
-        sw.id,
-        w
-          ? predictWorkout(
-              w,
-              fit.cpWatts,
-              fit.wPrimeJoules,
-              undefined,
-              0,
-              fit.decayK,
-              fit.wPrimeMortonJoules,
-              fit.kSeconds,
-              fit.recoveryAlpha,
-            )
-          : null,
-      )
+      const w = buildWorkoutFromIntervals(sw.name, intervals, sw.maxRedline)
+      map.set(sw.id, w ? predictForFit(w, fit) : null)
     }
     return map
   }, [savedWorkouts, fit])
@@ -120,7 +95,7 @@ export function WorkoutList({
               <div className="card-grid">
                 {savedWorkouts.map((sw, idx) => {
                   const intervals = readWorkoutIntervals(sw) as EditableInterval[]
-                  const w = buildWorkoutFromIntervals(sw.name, intervals)
+                  const w = buildWorkoutFromIntervals(sw.name, intervals, sw.maxRedline)
                   return (
                     <SortableWorkoutCard
                       key={sw.id}

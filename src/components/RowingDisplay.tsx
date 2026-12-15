@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import type { PM5Connection, PM5Telemetry } from '../lib/pm5'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PM5Connection, PM5StrokeRecord, PM5Telemetry } from '../lib/pm5'
+import { driftSessions, liveDrift, rowDriftMessage, sessionStrokes, workoutDrift } from '../model/drift'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
 import { formatSplit, formatDuration } from '../lib/time'
 import { fullscreenSupported } from '../lib/platform'
@@ -10,6 +11,9 @@ export interface RowingDisplayProps {
   prediction: WorkoutPrediction
   conn: PM5Connection
   concept2: Concept2State
+  // Fastest split still inside the zone, per interval; null where the
+  // interval is not a UT2 or UT1 piece. Shown as "max" under the target.
+  maxSplits?: Array<number | null>
   onClose: () => void
   // Re-program the PM5 with the same workout. Surfaced as the "Restart"
   // button on the DONE screen so the rower doesn't have to back out to
@@ -39,8 +43,17 @@ function intervalPlannedSeconds(iv: Workout['intervals'][number], split: number)
   return work + rest
 }
 
-export function RowingDisplay({ workout, prediction, conn, concept2, onClose, onRestart }: RowingDisplayProps) {
+// Live pace is averaged over this many strokes (about 15 s) so one hard
+// stroke does not trip the "faster than max" colour.
+const LIVE_PACE_STROKES = 5
+// Seconds per 500 m the live pace must beat the max by before it counts.
+const OVER_MAX_MARGIN_SECONDS = 0.5
+
+export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, onClose, onRestart }: RowingDisplayProps) {
   const [telemetry, setTelemetry] = useState<PM5Telemetry | null>(() => conn.getTelemetry())
+  // Per-stroke records so far. They carry heart rate and stroke pace, and
+  // live in the connection, so closing and reopening the display loses nothing.
+  const [strokes, setStrokes] = useState<PM5StrokeRecord[]>(() => conn.getStrokes())
   const [isFullscreen, setIsFullscreen] = useState(false)
   // User-initiated early end. Decouples our "show DONE" decision from the
   // PM5's workoutState so a rower whose plans changed can upload partial
@@ -52,7 +65,10 @@ export function RowingDisplay({ workout, prediction, conn, concept2, onClose, on
   useEffect(() => { onCloseRef.current = onClose })
 
   useEffect(() => {
-    return conn.onTelemetry((t) => setTelemetry({ ...t }))
+    return conn.onTelemetry((t) => {
+      setTelemetry({ ...t })
+      setStrokes(conn.getStrokes())
+    })
   }, [conn])
 
   // Fullscreen + landscape lock (landscape lock silently fails on iOS Safari).
@@ -168,6 +184,56 @@ export function RowingDisplay({ workout, prediction, conn, concept2, onClose, on
   const pmEnded = telemetry?.isEnded ?? false
   const isEnded = pmEnded || endedEarly
 
+  // Zone pieces (UT2 / UT1) get a max split and, with a heart-rate strap, a
+  // drift readout against the rower's own heart rate in minutes 5 to 10.
+  const band = workout.intervals[intervalIdx]?.band
+  const isZonePiece = band === 'UT2' || band === 'UT1'
+  const maxSplit = isZonePiece ? (maxSplits?.[intervalIdx] ?? null) : null
+  const pieceStrokes = useMemo(
+    () => strokes.filter((s) => s.intervalIndex === intervalIdx),
+    [strokes, intervalIdx],
+  )
+  // Heart rate is compared across the whole session: this interval plus any
+  // same-zone intervals before it that were separated only by short rests.
+  const session = useMemo(
+    () => driftSessions(workout.intervals).find((g) => g.includes(intervalIdx)),
+    [workout, intervalIdx],
+  )
+  const drift = useMemo(
+    () =>
+      // Until this interval has a stroke of its own there is nothing current
+      // to show; without this the last interval's reading lingers after a rest.
+      isZonePiece && session && pieceStrokes.length > 0
+        ? liveDrift(
+            sessionStrokes(
+              strokes,
+              session.filter((i) => i <= intervalIdx),
+            ),
+          )
+        : null,
+    [isZonePiece, session, strokes, intervalIdx, pieceStrokes.length],
+  )
+  const livePace = useMemo(() => {
+    const last = pieceStrokes.slice(-LIVE_PACE_STROKES)
+    if (last.length < 3) return null
+    const seconds = last.reduce((a, s) => a + s.driveTimeSec + s.recoveryTimeSec, 0)
+    const meters = last.reduce((a, s) => a + s.strokeDistanceMeters, 0)
+    return meters > 0 ? (500 * seconds) / meters : null
+  }, [pieceStrokes])
+  const overMax =
+    !isResting &&
+    !isEnded &&
+    maxSplit !== null &&
+    livePace !== null &&
+    livePace < maxSplit - OVER_MAX_MARGIN_SECONDS
+  const showHr = !isResting && !isEnded && drift !== null && drift.state !== 'no-hr'
+
+  // After the row: drift over the longest piece, when it qualifies.
+  const driftSummary = useMemo(
+    () => (isEnded ? rowDriftMessage(workoutDrift(strokes, workout.intervals)) : null),
+    [isEnded, strokes, workout],
+  )
+
   // When the PM5 starts a fresh workout, elapsed drops back near zero and
   // isEnded clears. Use that signal to drop our local early-end flag so a
   // subsequent run isn't stuck in the DONE view.
@@ -261,13 +327,21 @@ export function RowingDisplay({ workout, prediction, conn, concept2, onClose, on
       <div className="rd-grid">
         <div className="rd-target">
           {isEnded ? (
-            <div className="rd-target-value is-done">DONE</div>
+            <>
+              <div className="rd-target-value is-done">DONE</div>
+              {driftSummary && <div className="rd-summary">{driftSummary}</div>}
+            </>
           ) : (
             <>
-              <div className={`rd-target-value${isResting ? ' is-rest' : ''}`}>
+              <div className={`rd-target-value${isResting ? ' is-rest' : overMax ? ' is-over' : ''}`}>
                 {isResting ? 'REST' : formatSplit(targetSplit)}
               </div>
               {!isResting && <div className="rd-target-unit">/500m target</div>}
+              {!isResting && maxSplit !== null && (
+                <div className={`rd-max${overMax ? ' is-over' : ''}`}>
+                  max {formatSplit(maxSplit)}
+                </div>
+              )}
               {!isResting && intervalNotes && (
                 <div className="rd-notes">{intervalNotes}</div>
               )}
@@ -286,6 +360,12 @@ export function RowingDisplay({ workout, prediction, conn, concept2, onClose, on
             <span className="rd-interval-total">{totalIntervals}</span>
           </div>
           <div className="rd-interval-label">interval</div>
+          {showHr && (
+            <div className={`rd-hr${drift.state === 'warn' ? ' is-warn' : ''}`}>
+              <span className="rd-hr-value">♥ {Math.round(drift.hr)}</span>
+              {drift.state === 'warn' && <div className="rd-hr-msg">HR rising</div>}
+            </div>
+          )}
         </div>
         <div className="rd-progress">
           {isEnded ? (

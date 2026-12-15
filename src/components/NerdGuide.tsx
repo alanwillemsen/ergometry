@@ -237,8 +237,12 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       <section>
         <h2>6. Training bands and the anaerobic continuum</h2>
         <p>
-          Three sub-CP <em>bands</em> are pinned directly from CP, after
-          the conventional rowing zones:
+          Three <em>bands</em> are pinned directly from CP by default,
+          after the conventional rowing zones. The fractions are a
+          coaching convention, not a measurement. A coach can change the
+          UT2 and UT1 percentages, and a lactate test can replace the
+          estimated threshold for the zones (Profile → Training zones);
+          the W′ model keeps using CP fitted from performance:
         </p>
         <table className="nerd-table">
           <thead>
@@ -247,19 +251,27 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           <tbody>
             <tr><td>UT2</td><td>0.75 · CP</td><td>Deep aerobic / utilisation-2</td></tr>
             <tr><td>UT1</td><td>0.90 · CP</td><td>Top aerobic / utilisation-1</td></tr>
-            <tr><td>AT</td><td>1.00 · CP</td><td>Maximal Lactate Steady State</td></tr>
+            <tr><td>AT</td><td>1.00 · CP</td><td>At critical power (W′-neutral)</td></tr>
           </tbody>
         </table>
         <p>
           Above CP the model abandons named zones in favour of a
-          continuum. <strong>Max</strong> requests the solver pick the
-          hardest constant power for which the workout still satisfies
-          minW′<sub>bal</sub> ≥ 0 — what a holistic, set-balanced coach
-          would prescribe. The <strong>Anaerobic</strong> control places
-          the interval anywhere on the segment from AT (P = CP, slider
-          at left) to Max (slider at right), by locking the end-of-work
-          W′<sub>bal</sub> percent and letting the solver back-solve the
-          power. The two endpoints exactly match the corresponding pills.
+          continuum, tracked as <strong>Redline</strong> = 1 −
+          W′<sub>bal</sub>/W′: 0% is an untouched reserve, 100% is
+          the end of an all-out race. Each workout carries a max Redline
+          (default 100%). <strong>Auto</strong> requests the solver pick
+          the hardest shared effort level for which the workout’s peak
+          Redline does not exceed that max — what a holistic,
+          set-balanced coach would prescribe. The{' '}
+          <strong>Anaerobic</strong> control instead fixes the Redline at
+          the end of an interval, as a percentage of the workout max, and
+          lets the solver back-solve the power. A typed{' '}
+          <strong>Split</strong> pins the pace and is stored relative to
+          the profile: as a percentage of CP at or below threshold, and
+          above it as a share of the span from CP to the interval’s
+          solo-max power <em>p<sub>i</sub><sup>solo</sup></em> (§7). Pinned
+          and banded intervals are held fixed while the solver paces the
+          rest around them.
         </p>
       </section>
 
@@ -269,7 +281,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           For a workout with <em>N</em> intervals, we partition into
           sub-problems at lock boundaries: each maximal contiguous run
           of unlocked intervals is solved to a shared scalar α, while a
-          run that ends in an Anaerobic lock is solved to hit the
+          run that ends in an Anaerobic target is solved to hit the
           prescribed end-of-work W′<sub>bal</sub> target.
         </p>
         <p>

@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { fitProfile, powerFromSplit, type AthleteProfile } from './model/pacing'
+import {
+  fitProfile,
+  powerFromSplit,
+  withZones,
+  DEFAULT_ZONE_CONFIG,
+  type AthleteProfile,
+  type ZoneConfig,
+} from './model/pacing'
+import { ZoneSettings } from './components/ZoneSettings'
 import { TIER_DEFS, type Tier } from './model/tiers'
 import { parseTime, formatTime, formatSplit } from './lib/time'
 import { TierInsight } from './components/TierInsight'
@@ -7,6 +15,8 @@ import { WorkoutList } from './components/WorkoutList'
 import { type EditableInterval, workoutToEditableIntervals } from './components/WorkoutBuilder'
 import { WorkoutView } from './components/WorkoutView'
 import { NerdGuide } from './components/NerdGuide'
+import { SquadSheet } from './components/SquadSheet'
+import { NAMED_TIERS, type NamedTier, type RosterRower } from './model/roster'
 import { usePM5 } from './lib/pm5State'
 import { useConcept2 } from './lib/concept2State'
 import { Concept2Link } from './components/Concept2Link'
@@ -22,7 +32,7 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
-type Tab = 'profile' | 'workouts'
+type Tab = 'profile' | 'workouts' | 'squad'
 type Route = Tab | 'nerd'
 type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
@@ -34,6 +44,7 @@ type ViewState =
 function routeFromPath(pathname: string): Route | null {
   if (pathname === '/profile') return 'profile'
   if (pathname === '/workouts') return 'workouts'
+  if (pathname === '/squad') return 'squad'
   if (pathname === '/nerdsplanation') return 'nerd'
   return null
 }
@@ -60,16 +71,23 @@ function generateId(): string {
 // produce false misses; otherwise it's a strict canonical JSON encoding so
 // reopening an identical link is a no-op while sender-edited reshares get a
 // fresh save.
-function fingerprintWorkout(name: string, intervals: EditableInterval[]): string {
+function fingerprintWorkout(
+  name: string,
+  intervals: EditableInterval[],
+  maxRedline?: number,
+): string {
   const canon = intervals.map((iv) => ({
     workKind: iv.workKind,
     workValue: iv.workValue.trim(),
     restValue: iv.restValue.trim(),
-    lockedWbalPercent: iv.lockedWbalPercent,
     band: iv.band,
+    redlineTarget: iv.redlineTarget,
+    cpPercent: iv.cpPercent,
+    effortPercent: iv.effortPercent,
+    rate: iv.rateValue?.trim() || undefined,
     notes: iv.notes?.trim() || undefined,
   }))
-  return JSON.stringify({ name: name.trim(), intervals: canon })
+  return JSON.stringify({ name: name.trim(), maxRedline: maxRedline ?? 100, intervals: canon })
 }
 
 // True for first-time / incognito visitors — also true after the default-only
@@ -85,7 +103,8 @@ function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
     (stored.customPeakPowerInput !== undefined &&
       stored.customPeakPowerInput !== DEFAULTS.customPeakPowerInput) ||
     (stored.sixKInput !== undefined && stored.sixKInput !== DEFAULTS.sixKInput) ||
-    (Array.isArray(stored.savedWorkouts) && stored.savedWorkouts.length > 0)
+    (Array.isArray(stored.savedWorkouts) && stored.savedWorkouts.length > 0) ||
+    (Array.isArray(stored.roster) && stored.roster.length > 0)
   return !customized
 }
 
@@ -115,11 +134,32 @@ function initialState() {
   const hash = readHashState()
   const stored = loadState()
   const src = hash ?? stored ?? null
-  const savedWorkouts = Array.isArray(src?.savedWorkouts)
-    ? (src!.savedWorkouts as SavedWorkout[]).map((sw) => ({
+  // A profile share link carries only profile fields. Workouts and the squad
+  // list always come from this browser's storage unless the link has its own,
+  // otherwise opening (or reloading on) a profile link would wipe them.
+  const workoutSrc = Array.isArray(hash?.savedWorkouts) ? hash : stored
+  const rosterRaw = stored?.roster
+  const roster: RosterRower[] = Array.isArray(rosterRaw)
+    ? (rosterRaw as RosterRower[]).filter(
+        (r) => r && typeof r.id === 'string' && typeof r.name === 'string' && typeof r.twoK === 'string',
+      )
+    : []
+  // Zone settings travel with a profile share link, else come from storage.
+  const zs = hash?.zones ?? stored?.zones
+  const zones = {
+    ut2Pct: typeof zs?.ut2Pct === 'number' ? zs.ut2Pct : DEFAULT_ZONE_CONFIG.ut2Pct,
+    ut1Pct: typeof zs?.ut1Pct === 'number' ? zs.ut1Pct : DEFAULT_ZONE_CONFIG.ut1Pct,
+    lt1Split: typeof zs?.lt1Split === 'string' ? zs.lt1Split : '',
+    lt2Split: typeof zs?.lt2Split === 'string' ? zs.lt2Split : '',
+  }
+  const rosterDefaultTier: NamedTier =
+    NAMED_TIERS.find((t) => t === stored?.rosterDefaultTier) ?? 'competitive'
+  const savedWorkouts = Array.isArray(workoutSrc?.savedWorkouts)
+    ? (workoutSrc!.savedWorkouts as SavedWorkout[]).map((sw) => ({
         id: sw.id,
         name: sw.name,
         intervals: readWorkoutIntervals(sw),
+        ...(typeof sw.maxRedline === 'number' ? { maxRedline: sw.maxRedline } : {}),
       }))
     : DEFAULTS.savedWorkouts
   return {
@@ -131,6 +171,10 @@ function initialState() {
       (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
     savedWorkouts,
+    roster,
+    zones,
+    rosterDefaultTier,
+    squadWorkoutId: typeof stored?.squadWorkoutId === 'string' ? stored.squadWorkoutId : '',
   }
 }
 
@@ -158,6 +202,11 @@ function App() {
 
   // Workouts state
   const [savedWorkouts, setSavedWorkouts] = useState<SavedWorkout[]>(init.savedWorkouts)
+  const [zones, setZones] = useState(init.zones)
+  // Squad state
+  const [roster, setRoster] = useState<RosterRower[]>(init.roster)
+  const [rosterDefaultTier, setRosterDefaultTier] = useState<NamedTier>(init.rosterDefaultTier)
+  const [squadWorkoutId, setSquadWorkoutId] = useState<string>(init.squadWorkoutId)
   const [shareStatuses, setShareStatuses] = useState<Record<string, 'copied' | 'error'>>({})
 
   // UI state — `route` is the URL-bound page (profile, workouts, nerdsplanation).
@@ -256,14 +305,22 @@ function App() {
     // reflects what's on screen (a saved workout, viewed via the Workouts tab).
     history.replaceState(null, '', pathForRoute('workouts'))
     const incoming = w.intervals as EditableInterval[]
-    const fp = fingerprintWorkout(w.name, incoming)
+    const fp = fingerprintWorkout(w.name, incoming, w.maxRedline)
     const existing = savedWorkouts.find((sw) => {
       const ivs = readWorkoutIntervals(sw) as EditableInterval[]
-      return fingerprintWorkout(sw.name, ivs) === fp
+      return fingerprintWorkout(sw.name, ivs, sw.maxRedline) === fp
     })
     const id = existing ? existing.id : generateId()
     if (!existing) {
-      setSavedWorkouts((prev) => [{ id, name: w.name, intervals: incoming }, ...prev])
+      setSavedWorkouts((prev) => [
+        {
+          id,
+          name: w.name,
+          intervals: incoming,
+          ...(w.maxRedline !== undefined ? { maxRedline: w.maxRedline } : {}),
+        },
+        ...prev,
+      ])
     }
     setLastTab('workouts')
     setRouteState('workouts')
@@ -282,8 +339,15 @@ function App() {
       customPeakPowerInput,
       sixKInput,
       savedWorkouts,
+      zones,
+      roster,
+      rosterDefaultTier,
+      squadWorkoutId,
     })
-  }, [twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, savedWorkouts])
+  }, [
+    twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, savedWorkouts,
+    roster, rosterDefaultTier, squadWorkoutId, zones,
+  ])
 
   // Derived profile
   const twoKSeconds = parseTime(twoKInput)
@@ -331,7 +395,28 @@ function App() {
     sixKValid,
   ])
 
-  const fit = useMemo(() => (profile ? fitProfile(profile) : null), [profile])
+  // Typed lactate-test splits become powers; blank or unparseable = not set.
+  const zoneConfig: ZoneConfig = useMemo(() => {
+    const watts = (split: string) => {
+      const s = parseTime(split)
+      return isFinite(s) && s >= 60 && s <= 600 ? powerFromSplit(s) : undefined
+    }
+    return {
+      ut2Pct: zones.ut2Pct,
+      ut1Pct: zones.ut1Pct,
+      lt1Watts: watts(zones.lt1Split),
+      lt2Watts: watts(zones.lt2Split),
+    }
+  }, [zones])
+  const fit = useMemo(
+    () => (profile ? withZones(fitProfile(profile), zoneConfig) : null),
+    [profile, zoneConfig],
+  )
+  // The squad shares the coach's UT percentages but not their lactate test.
+  const squadZones: ZoneConfig = useMemo(
+    () => ({ ut2Pct: zones.ut2Pct, ut1Pct: zones.ut1Pct }),
+    [zones.ut2Pct, zones.ut1Pct],
+  )
 
   // Input handlers
   const onTwoKChange = (v: string) => {
@@ -363,6 +448,7 @@ function App() {
       customRecoveryAlpha,
       customPeakPowerInput,
       sixKInput,
+      zones,
     })
     const ok = await copyToClipboard(url)
     if (ok) history.replaceState(null, '', url)
@@ -413,19 +499,25 @@ function App() {
   const handleShareWorkout = async (id: string) => {
     const w = savedWorkouts.find((sw) => sw.id === id)
     if (!w) return
-    const url = buildWorkoutShareUrl({ name: w.name, intervals: readWorkoutIntervals(w) })
+    const url = buildWorkoutShareUrl({
+      name: w.name,
+      intervals: readWorkoutIntervals(w),
+      maxRedline: w.maxRedline,
+    })
     const ok = await copyToClipboard(url)
     const status = ok ? 'copied' : 'error'
     setShareStatuses((prev) => ({ ...prev, [id]: status }))
     setTimeout(() => setShareStatuses((prev) => { const n = { ...prev }; delete n[id]; return n }), 2000)
   }
 
-  const handleBuilderSave = (name: string, intervals: EditableInterval[]) => {
+  const handleBuilderSave = (name: string, intervals: EditableInterval[], maxRedline: number) => {
     if (view?.kind === 'edit') {
       const id = view.id
-      setSavedWorkouts((prev) => prev.map((w) => w.id === id ? { ...w, name, intervals } : w))
+      setSavedWorkouts((prev) =>
+        prev.map((w) => (w.id === id ? { ...w, name, intervals, maxRedline } : w)),
+      )
     } else {
-      setSavedWorkouts((prev) => [{ id: generateId(), name, intervals }, ...prev])
+      setSavedWorkouts((prev) => [{ id: generateId(), name, intervals, maxRedline }, ...prev])
     }
     setView(null)
   }
@@ -447,6 +539,7 @@ function App() {
           concept2={concept2}
           initialName={w.name}
           initialIntervals={readWorkoutIntervals(w) as EditableInterval[]}
+          initialMaxRedline={w.maxRedline}
           onSave={handleBuilderSave}
           onDelete={() => handleDeleteWorkout(id)}
           onEdit={() => setView({ kind: 'edit', id })}
@@ -548,6 +641,14 @@ function App() {
           onClick={() => navigate('workouts')}
         >
           Workouts
+        </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === 'squad'}
+          className={`tab-btn${activeTab === 'squad' ? ' active' : ''}`}
+          onClick={() => navigate('squad')}
+        >
+          Squad
         </button>
       </nav>
 
@@ -724,6 +825,15 @@ function App() {
 
           {!profile && <p className="error">Enter a plausible 2K time (5:00–15:00).</p>}
           {fit && <TierInsight fit={fit} sixKProvided={profile?.sixKSeconds !== undefined} />}
+          {fit && (
+            <ZoneSettings
+              fit={fit}
+              config={zoneConfig}
+              zones={zones}
+              thresholdIsFitted={profile?.sixKSeconds !== undefined}
+              onChange={setZones}
+            />
+          )}
 
           <Concept2Link concept2={concept2} />
 
@@ -749,6 +859,21 @@ function App() {
             onShareWorkout={handleShareWorkout}
             onReorderWorkouts={handleReorderWorkouts}
             onMoveWorkoutToEdge={handleMoveWorkoutToEdge}
+          />
+        </section>
+      )}
+      {activeTab === 'squad' && (
+        <section className="panel">
+          <h2>Squad sheet</h2>
+          <SquadSheet
+            rowers={roster}
+            defaultTier={rosterDefaultTier}
+            zones={squadZones}
+            workoutId={squadWorkoutId}
+            savedWorkouts={savedWorkouts}
+            onRowersChange={setRoster}
+            onDefaultTierChange={setRosterDefaultTier}
+            onWorkoutIdChange={setSquadWorkoutId}
           />
         </section>
       )}

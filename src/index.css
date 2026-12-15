@@ -886,6 +886,9 @@ code {
   min-width: 0;
   box-sizing: border-box;
 }
+.seg-notes input.seg-rate-input { flex: 0 0 9ch; font-family: var(--mono); }
+.seg-notes input.seg-rate-input.is-invalid { border-color: var(--error); }
+.seg-per-stroke { color: var(--text); }
 .seg-row span { font-size: 12px; color: var(--text); white-space: nowrap; }
 .seg-row input[type='text'],
 .seg-row input[type='number'] {
@@ -1150,7 +1153,7 @@ code {
   background: var(--text);
   opacity: 0.55;
 }
-/* Emphasize the endpoints (AT, Max) and the midpoint. */
+/* Emphasize the endpoints and the midpoint. */
 .anaerobic-slider-ticks span:first-child,
 .anaerobic-slider-ticks span:last-child,
 .anaerobic-slider-ticks span:nth-child(6) {
@@ -1176,58 +1179,134 @@ code {
   color: var(--error);
   font-size: 12px;
 }
-.seg-battery { display: contents; }
-.battery-indicator {
+.anaerobic-slider-ends span:nth-child(2) {
+  text-transform: none;
+  color: var(--text-h);
+}
+.seg-split-input {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  width: 6.2ch;
+  padding: 1px 4px;
+  margin: 0 1px 0 0;
+  border: 1px dashed var(--accent-border);
+  border-radius: 4px;
+  background: transparent;
+}
+.seg-split-input:hover { background: var(--accent-bg); }
+.seg-split-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-style: solid;
+  background: var(--panel-bg);
+}
+.redline-max {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.redline-max input[type='range'] {
+  accent-color: var(--accent);
+  width: 100%;
+  margin: 0;
+}
+.redline-indicator {
   display: inline-flex;
   align-items: center;
-  gap: 0;
-  position: relative;
+  gap: 6px;
+  flex-shrink: 0;
 }
-.battery-bar {
+.redline-caption {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.redline-bar {
   position: relative;
-  width: 44px;
+  width: 52px;
   height: 18px;
   border: 1.5px solid var(--text-h);
   border-radius: 3px;
   background: var(--bg);
-  padding: 2px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
-.battery-fill {
+.redline-fill {
   position: absolute;
-  left: 2px;
-  top: 2px;
-  bottom: 2px;
-  background: linear-gradient(to right, #4caf50 0%, #8bc34a 50%, #ff9800 75%, #f44336 100%);
-  background-position: left;
-  background-size: 400% 100%;
-  border-radius: 1px;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--text);
+  opacity: 0.4;
   transition: width 0.3s ease;
-  z-index: 0;
 }
-.battery-text {
+.redline-text {
   position: relative;
-  z-index: 1;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--text-h);
-  text-shadow:
-    0 0 2px var(--bg),
-    0 0 3px var(--bg);
-  letter-spacing: -0.3px;
+  text-shadow: 0 0 2px var(--bg), 0 0 3px var(--bg);
 }
-.battery-terminal {
-  width: 2px;
-  height: 8px;
-  background: var(--text-h);
-  border-radius: 0 1px 1px 0;
-  margin-left: 0;
-  flex-shrink: 0;
+.redline-indicator.is-over .redline-bar { border-color: var(--error); }
+.redline-indicator.is-over .redline-fill { background: var(--error); opacity: 0.55; }
+.redline-indicator.is-over .redline-caption { color: var(--error); }
+
+/* Work-time-at-Redline-level bars. One measure, one hue; values are printed
+   beside each bar. */
+.redline-chart {
+  margin: 10px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
+.redline-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--text);
+}
+.redline-chart-title {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+.redline-chart-stats strong { color: var(--text-h); font-family: var(--mono); }
+.redline-rows { display: flex; flex-direction: column; gap: 4px; }
+.redline-row {
+  display: grid;
+  grid-template-columns: 10ch 1fr 6ch;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--text);
+}
+.redline-row-track {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  border-left: 1px solid var(--border);
+}
+.redline-seg { display: block; height: 100%; min-width: 2px; }
+/* One ink, stronger as the level rises; red only for time past a limit. */
+.redline-seg { background: var(--text-h); }
+.redline-seg.is-level-0 { opacity: 0.18; }
+.redline-seg.is-level-1 { opacity: 0.32; }
+.redline-seg.is-level-2 { opacity: 0.5; }
+.redline-seg.is-level-3 { opacity: 0.7; }
+.redline-seg.is-level-4 { opacity: 0.92; }
+.redline-seg.is-over { background: var(--error); }
+.redline-row-track .redline-seg:last-child { border-radius: 0 4px 4px 0; }
+.redline-row-value { text-align: right; color: var(--text-h); }
+.redline-row:hover .redline-row-label { color: var(--text-h); }
+.card-redline { font-size: 12px; color: var(--text); }
 
 /* ── Rowing display (fullscreen, landscape, huge type) ────────────────────── */
 .rowing-display {
@@ -1338,6 +1417,38 @@ code {
 .rd-target-value.is-done {
   color: #3aa03a;
   letter-spacing: 0.04em;
+}
+/* Rowing faster than the zone's max: the big number itself turns amber, so
+   the warning reads without glasses. */
+.rd-target-value.is-over { color: #ffb020; }
+.rd-max {
+  font-size: 11vh;
+  color: #999;
+  margin-top: 1vh;
+  letter-spacing: 0.03em;
+  line-height: 0.95;
+}
+.rd-max.is-over { color: #ffb020; font-weight: 700; }
+.rd-hr {
+  margin-top: 3vh;
+  font-size: 11vh;
+  line-height: 1;
+  color: #ddd;
+  text-align: center;
+}
+.rd-hr.is-warn { color: #ffb020; }
+.rd-hr-msg {
+  margin-top: 1vh;
+  font-size: 6vh;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.rd-summary {
+  margin-top: 3vh;
+  font-size: 4.5vh;
+  line-height: 1.3;
+  color: #ddd;
+  max-width: 55vw;
 }
 .rd-target-unit {
   font-size: 5.5vh;
@@ -1603,3 +1714,90 @@ code {
   padding-top: 16px;
   border-top: 1px solid var(--accent-border);
 }
+
+/* ── Squad sheet ──────────────────────────────────────────────────────────── */
+.squad { display: flex; flex-direction: column; gap: 16px; }
+.squad-controls { display: flex; flex-direction: column; gap: 14px; }
+.squad-roster { display: flex; flex-direction: column; gap: 6px; }
+.squad-roster-head, .squad-roster-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr) 28px;
+  gap: 6px;
+  align-items: center;
+}
+.squad-roster-head { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text); }
+.squad-roster-row input, .squad-roster-row select, .squad-pickers select, .squad-paste textarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  color: var(--text-h);
+  font: 400 13px var(--sans);
+  min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
+}
+.squad-roster-row input.is-invalid { border-color: var(--error); }
+.squad-paste summary { cursor: pointer; font-size: 13px; color: var(--text-h); }
+.squad-paste textarea { font-family: var(--mono); margin: 6px 0; resize: vertical; }
+.squad-pickers { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+.squad-sheet { display: flex; flex-direction: column; gap: 8px; }
+.squad-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.squad-sheet-head h3 { margin: 0; font-size: 16px; color: var(--text-h); }
+.squad-table-wrap { overflow-x: auto; }
+.squad-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.squad-table th, .squad-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: right;
+  white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--text-h);
+}
+.squad-table thead th {
+  font-family: var(--sans);
+  font-weight: 600;
+  border-bottom: 2px solid var(--accent-border);
+  vertical-align: bottom;
+}
+.squad-table th:first-child { text-align: left; font-family: var(--sans); font-weight: 600; }
+.squad-th-sub { display: block; font-weight: 400; font-size: 11px; color: var(--text); }
+.squad-table td.squad-basis, .squad-table th.squad-basis { font-family: var(--sans); color: var(--text); font-weight: 400; }
+.squad-table td.is-over { color: var(--error); }
+
+@media print {
+  .app-header, .how-it-works, .tab-bar, .app-footer, .squad-controls, .squad-print-btn,
+  .panel > h2 { display: none !important; }
+  .panel { border: 0; padding: 0; background: transparent; }
+  .squad-table-wrap { overflow: visible; }
+  .squad-table th, .squad-table td { color: #000; border-color: #999; }
+}
+
+/* ── Training zone settings ──────────────────────────────────────────────── */
+.zone-settings { display: flex; flex-direction: column; gap: 8px; }
+.zone-settings h3 { margin: 4px 0 0; font-size: 14px; color: var(--text-h); }
+.zone-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-h); cursor: pointer; }
+.zone-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.zone-table th, .zone-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: middle;
+}
+.zone-table thead th { font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text); font-weight: 500; }
+.zone-table tbody th { font-weight: 600; color: var(--text-h); white-space: nowrap; }
+.zone-table input[type='number'] {
+  width: 7ch;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-bg);
+  color: var(--text-h);
+  font: 400 13px var(--mono);
+}
+.zone-table .zone-ref { color: var(--text); font-size: 12px; }
+.zone-table tr.is-boundary th, .zone-table tr.is-boundary td { border-bottom: 2px solid var(--accent-border); }
+.zone-table tr:not(.is-boundary) th { font-weight: 500; padding-left: 20px; }
+.zone-lactate summary { cursor: pointer; font-size: 13px; color: var(--text-h); }
+.zone-lactate .twok-inputs { margin: 8px 0; }
+.zone-settings .link-button { align-self: flex-start; font-size: 12px; }

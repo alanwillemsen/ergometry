@@ -140,6 +140,17 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
           <div className="card-meta">
             {formatDuration(prediction.totalWorkSeconds)} work · {prediction.totalMeters.toFixed(0)}m
           </div>
+          {prediction.peakRedlinePercent >= 1 && (() => {
+            const above75 = prediction.redlineZones
+              .slice(4)
+              .reduce((sum, z) => sum + z.workSeconds, 0)
+            return (
+              <div className="card-redline">
+                Redline peak {Math.max(0, prediction.peakRedlinePercent).toFixed(0)}%
+                {above75 >= 0.5 && ` · ${formatDuration(above75)} above 75%`}
+              </div>
+            )
+          })()}
           {visible.map((line, i) => {
             const isFade = overflow > 0 && i === visible.length - 1
             return (

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { connectPM5, sendWorkout, type PM5Connection } from './pm5'
-import { connectMockPM5, isMockConnection } from './mockPM5'
+import { connectMockPM5, isMockConnection, type MockOptions } from './mockPM5'
 import type { Workout } from '../model/workouts'
 
 // Dev/test escape hatch: drive a synthetic PM5 connection that walks through
@@ -13,6 +13,27 @@ function isMockMode(): boolean {
   if (new URLSearchParams(search).get('mockpm5') === '1') return true
   const hash = window.location.hash ?? ''
   return /(?:^|[?&#])mockpm5=1\b/.test(hash)
+}
+
+// Numeric mock parameter from the search string or the hash, e.g. mockhr=140.
+function mockNumber(name: string): number | undefined {
+  const search = new URLSearchParams(window.location.search ?? '').get(name)
+  const fromHash = (window.location.hash ?? '').match(new RegExp(`(?:^|[?&#])${name}=(-?[\\d.]+)`))
+  const raw = search ?? fromHash?.[1]
+  if (raw == null || raw === '') return undefined
+  const n = Number(raw)
+  return isFinite(n) ? n : undefined
+}
+
+// Mock simulation settings from the URL; see mockPM5.ts for what each does.
+function mockOptions(): Partial<MockOptions> {
+  const speed = mockNumber('mockspeed')
+  return {
+    ...(speed !== undefined && speed > 0 ? { speed: Math.min(speed, 600) } : {}),
+    heartRate: mockNumber('mockhr') ?? 0,
+    driftPctPerHour: mockNumber('mockdrift') ?? 0,
+    paceOffsetSeconds: mockNumber('mockpace') ?? 0,
+  }
 }
 
 export type PM5Status = 'idle' | 'connecting' | 'ready' | 'uploading' | 'done' | 'error'
@@ -48,7 +69,7 @@ export function usePM5(): PM5State {
     setStatus('connecting')
     setError(null)
     try {
-      const c = mock ? connectMockPM5() : await connectPM5()
+      const c = mock ? connectMockPM5(mockOptions()) : await connectPM5()
       setConn(c)
       // Concept2 advertises devices as "PM5 <serial> <Row|Ski|Bike>". The
       // trailing erg-type tag is redundant in this app and causes the name to
@@ -92,6 +113,9 @@ export function usePM5(): PM5State {
     try {
       if (isMockConnection(conn)) {
         // No BLE programming round-trip — just kick the synthetic clock.
+        // Yield once so the 'uploading' status renders, as it does with a
+        // real erg; the rowing display opens on the uploading → done change.
+        await new Promise((r) => setTimeout(r, 0))
         conn.startMockWorkout(workout, perIntervalPaceSeconds)
       } else {
         await sendWorkout(conn, workout, { perIntervalPaceSeconds })

@@ -136,6 +136,130 @@ export interface FittedProfile {
    */
   recoveryAlpha: number
   source: 'tier' | 'tier+refinement' | 'custom'
+  /** Power at the athlete's 2K pace. */
+  p2kWatts: number
+  /**
+   * Band powers from the coach's zone settings (see `withZones`). When
+   * absent, bands use the built-in CP-relative defaults in `bandPower`.
+   */
+  bandWatts?: Record<Band, number>
+  /**
+   * Power at the first lactate threshold (LT1), measured or the 87%-of-LT2
+   * guide. Attached by `withZones`; it is the ceiling ("max") for UT2.
+   */
+  lt1Watts?: number
+}
+
+/**
+ * Coach's zone settings. Threshold (AT) is the one physiologically anchored
+ * power; UT2 and UT1 are chosen points below it, stated as a percent of AT.
+ * A lactate test, when available, replaces the estimates for the zones only:
+ * the Redline model keeps using CP fitted from performance.
+ */
+export interface ZoneConfig {
+  ut2Pct: number
+  ut1Pct: number
+  /** Measured power at the first lactate threshold (lactate starts to rise). */
+  lt1Watts?: number
+  /** Measured power at the second lactate threshold (highest steady state). */
+  lt2Watts?: number
+}
+
+// 0.75 / 0.90 of threshold are a coaching convention, not a measurement.
+export const DEFAULT_ZONE_CONFIG: ZoneConfig = { ut2Pct: 75, ut1Pct: 90 }
+
+// Where the first threshold sits relative to the second when it has not been
+// measured. In Nevill, Allen & Ingham 2011 (76 world-championship finalists)
+// the 2 mmol/L power is 86–87% of the 4 mmol/L power in all four groups
+// (320/368, 283/327, 225/262, 206/238 W). Elite data at fixed lactate levels,
+// so this is a guide to the UT2/UT1 boundary, not a measured threshold.
+export const LT1_SHARE_OF_AT = 0.87
+
+export function zoneConfigError(z: ZoneConfig): string | null {
+  if (![z.ut2Pct, z.ut1Pct].every((v) => isFinite(v) && v >= 30 && v < 100)) {
+    return 'UT2 and UT1 must each be between 30% and 99% of threshold.'
+  }
+  if (!(z.ut2Pct < z.ut1Pct)) return 'UT2 must be lower than UT1.'
+  return null
+}
+
+// Lactate-test powers are only used when they are physically sensible for
+// this rower. Returns a message, or null when usable (or absent).
+export function lactateError(z: ZoneConfig, p2kWatts: number): string | null {
+  const { lt1Watts: lt1, lt2Watts: lt2 } = z
+  if (lt2 !== undefined && !(lt2 > 0.4 * p2kWatts && lt2 < p2kWatts)) {
+    return 'The second-threshold split must be slower than your 2K split (and not implausibly slow).'
+  }
+  if (lt1 !== undefined && !(lt1 > 0.3 * p2kWatts && lt1 < p2kWatts)) {
+    return 'The first-threshold split must be slower than your 2K split (and not implausibly slow).'
+  }
+  if (lt1 !== undefined && lt2 !== undefined && !(lt1 < lt2)) {
+    return 'The first threshold must be a slower split than the second.'
+  }
+  return null
+}
+
+export interface ResolvedZones {
+  atWatts: number
+  atSource: 'lactate' | 'model'
+  ut1Watts: number
+  ut2Watts: number
+  /** UT2/UT1 boundary: measured first threshold, or the 87%-of-AT guide. */
+  lt1Watts: number
+  lt1Source: 'lactate' | 'guide'
+}
+
+export function resolveZones(fit: FittedProfile, config?: ZoneConfig | null): ResolvedZones {
+  const z = config && !zoneConfigError(config) ? config : DEFAULT_ZONE_CONFIG
+  const lactateOk = !!config && !lactateError(config, fit.p2kWatts)
+  const lt2 = lactateOk ? config!.lt2Watts : undefined
+  const lt1 = lactateOk ? config!.lt1Watts : undefined
+  const atWatts = lt2 ?? fit.cpWatts
+  return {
+    atWatts,
+    atSource: lt2 !== undefined ? 'lactate' : 'model',
+    ut1Watts: (z.ut1Pct / 100) * atWatts,
+    ut2Watts: (z.ut2Pct / 100) * atWatts,
+    lt1Watts: lt1 ?? LT1_SHARE_OF_AT * atWatts,
+    lt1Source: lt1 !== undefined ? 'lactate' : 'guide',
+  }
+}
+
+// Attach the coach's zones to a fitted profile so banded intervals use them.
+export function withZones(fit: FittedProfile, config?: ZoneConfig | null): FittedProfile {
+  if (!config) return fit
+  const r = resolveZones(fit, config)
+  return {
+    ...fit,
+    bandWatts: { UT2: r.ut2Watts, UT1: r.ut1Watts, AT: r.atWatts },
+    lt1Watts: r.lt1Watts,
+  }
+}
+
+// The fastest power still inside a band, shown to the rower as "max":
+//   UT2 → LT1 (measured, or 87% of LT2 power)
+//   UT1 → LT2 (the AT anchor)
+// AT has no ceiling of its own. Returns null when the band's target already
+// sits at or above its ceiling (a misconfigured zone), so no max is shown.
+export function bandMaxPower(band: Band, fit: FittedProfile): number | null {
+  const at = fit.bandWatts?.AT ?? fit.cpWatts
+  const target = fit.bandWatts?.[band] ?? bandPower(band, fit.cpWatts)
+  const max = band === 'UT2' ? (fit.lt1Watts ?? LT1_SHARE_OF_AT * at) : band === 'UT1' ? at : null
+  if (max === null || !(max > target * 1.001)) return null
+  return max
+}
+
+// Per-interval max split (seconds per 500 m) for a workout, null where the
+// interval is not a UT2 or UT1 band piece.
+export function zoneMaxSplits(
+  intervals: ReadonlyArray<{ band?: Band }>,
+  fit: FittedProfile,
+): Array<number | null> {
+  return intervals.map((iv) => {
+    if (!iv.band) return null
+    const w = bandMaxPower(iv.band, fit)
+    return w === null ? null : splitFromPower(w)
+  })
 }
 
 const DECAY_COEFF = 0.16
@@ -280,6 +404,7 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
     decayK: decayKForRatio(cpRatioActual),
     recoveryAlpha: recoveryAlphaForTier(profile.tier, profile.customRecoveryAlpha),
     source,
+    p2kWatts: p2k,
   }
 }
 
@@ -289,15 +414,22 @@ export function impliedDistanceTime(cpWatts: number, wPrimeJoules: number, meter
   return distanceTimeFromSplit(split, meters)
 }
 
-// Traditional rowing training-band anchors. All three bands sit at or below
-// CP, so each band power is determined by CP alone.
+// Default training-band anchors, used unless the coach changes them (see
+// `withZones`). The UT fractions are a coaching convention, not a measured
+// result:
 //
-//   UT2   0.75 · CP   deep recovery, HR ~60-70%, indefinite
-//   UT1   0.90 · CP   top aerobic, sustainable ~60+ min
-//   AT    1.00 · CP   MLSS / threshold (W' neutral)
+//   UT2   0.75 · CP   deep aerobic
+//   UT1   0.90 · CP   top aerobic
+//   AT    1.00 · CP   at critical power (W' neutral)
+//
+// AT is "at CP", not maximal lactate steady state: rowing studies disagree on
+// whether CP sits above or below MLSS, and the answer depends on how CP was
+// estimated. For the Competitive tier these work out to 53 / 63 / 70 % of 2K
+// power, at or below the elite 2 and 4 mmol/L powers (67–76 % and 77–88 % of
+// 2K power; Nevill, Allen & Ingham 2011).
 //
 // Above-CP zones (VO₂max / anaerobic) are handled by the solver's default
-// "Max" mode — it pushes power to the Morton ceiling over the whole set,
+// "Auto" mode — it pushes power toward the Morton ceiling over the whole set,
 // giving each interval its own length-appropriate drain-regime power.
 export function bandPower(band: Band, cpWatts: number): number {
   switch (band) {

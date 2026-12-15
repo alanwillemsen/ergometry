@@ -1,0 +1,152 @@
+import { describe, it, expect } from 'vitest'
+import { fitProfile, powerFromSplit, splitFromPower } from './pacing'
+import { pinFromPower, predictForFit } from './wprime'
+import type { Workout, WorkoutInterval } from './workouts'
+
+const fitA = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+const fitB = fitProfile({ twoKSeconds: 480, tier: 'recreational' })
+
+const dur = (seconds: number, rest = 0, extra: Partial<WorkoutInterval> = {}): WorkoutInterval => ({
+  work: { kind: 'duration', seconds },
+  rest: rest > 0 ? { kind: 'duration', seconds: rest } : { kind: 'none' },
+  ...extra,
+})
+const wk = (intervals: WorkoutInterval[], maxRedline?: number): Workout => ({
+  id: 't', name: 't', intervals, ...(maxRedline !== undefined ? { maxRedline } : {}),
+})
+
+describe('workout max Redline', () => {
+  it('Auto intervals peak at 100% by default', () => {
+    const p = predictForFit(wk(Array.from({ length: 5 }, () => dur(240, 120))), fitA)
+    expect(p.peakRedlinePercent).toBeCloseTo(100, 0)
+  })
+
+  it('Auto intervals peak at the workout max and get slower', () => {
+    const ivs = Array.from({ length: 5 }, () => dur(240, 120))
+    const full = predictForFit(wk(ivs), fitA)
+    const capped = predictForFit(wk(ivs, 60), fitA)
+    expect(capped.peakRedlinePercent).toBeCloseTo(60, 0)
+    expect(capped.avgSplitSeconds).toBeGreaterThan(full.avgSplitSeconds)
+  })
+
+  it('is inert for an all-band workout', () => {
+    const ivs = [dur(1200, 0, { band: 'UT1' })]
+    expect(predictForFit(wk(ivs, 40), fitA).avgSplitSeconds).toBeCloseTo(
+      predictForFit(wk(ivs), fitA).avgSplitSeconds, 6,
+    )
+  })
+})
+
+describe('typed splits stored as relative pins', () => {
+  it('round-trips a split faster than AT exactly', () => {
+    const iv = dur(240, 120)
+    const typed = splitFromPower(fitA.cpWatts) - 8
+    const pin = pinFromPower(iv, powerFromSplit(typed), fitA)
+    expect('effortPercent' in pin).toBe(true)
+    const p = predictForFit(wk([{ ...iv, ...pin }, dur(240, 120)]), fitA)
+    expect(p.perIntervalSplitsSeconds[0]).toBeCloseTo(typed, 2)
+  })
+
+  it('round-trips a split slower than AT as % of CP', () => {
+    const iv = dur(600)
+    const typed = splitFromPower(fitA.cpWatts) + 6
+    const pin = pinFromPower(iv, powerFromSplit(typed), fitA)
+    expect('cpPercent' in pin).toBe(true)
+    const p = predictForFit(wk([{ ...iv, ...pin }]), fitA)
+    expect(p.perIntervalSplitsSeconds[0]).toBeCloseTo(typed, 3)
+  })
+
+  // Effort is a share of each rower's own all-out power for that length. The
+  // Morton ceiling caps that all-out power differently per profile, so the
+  // Redline cost lands close but not identical.
+  it('costs a different rower a similar share of their reserve', () => {
+    const iv = dur(240)
+    const pin = pinFromPower(iv, powerFromSplit(splitFromPower(fitA.cpWatts) - 8), fitA)
+    const a = predictForFit(wk([{ ...iv, ...pin }]), fitA)
+    const b = predictForFit(wk([{ ...iv, ...pin }]), fitB)
+    expect(b.perIntervalSplitsSeconds[0]).toBeGreaterThan(a.perIntervalSplitsSeconds[0])
+    expect(Math.abs(b.peakRedlinePercent - a.peakRedlinePercent)).toBeLessThan(5)
+  })
+
+  it('keeps an impossible split impossible', () => {
+    const iv = dur(240)
+    const p = predictForFit(wk([{ ...iv, effortPercent: 130 }]), fitA)
+    expect(p.peakRedlinePercent).toBeGreaterThan(110)
+    expect(p.redlineZones[5].workSeconds).toBeGreaterThan(0)
+  })
+
+  it('leaves earlier Auto intervals shared-paced around a pin', () => {
+    const p = predictForFit(
+      wk([dur(240, 120), dur(240, 120, { cpPercent: 90 }), dur(240, 120), dur(240, 120)]),
+      fitA,
+    )
+    const s = p.perIntervalSplitsSeconds
+    expect(s[0]).toBeCloseTo(s[2], 3)
+    expect(s[0]).toBeCloseTo(s[3], 3)
+    expect(s[1]).toBeGreaterThan(s[0])
+    expect(p.peakRedlinePercent).toBeCloseTo(100, 0)
+  })
+})
+
+describe('castles', () => {
+  it('solves one hard split against banded easy segments, ending at the max', () => {
+    const ivs: WorkoutInterval[] = []
+    for (let i = 0; i < 6; i++) {
+      ivs.push(dur(120))
+      ivs.push(dur(120, 0, { band: 'UT1' }))
+    }
+    const p = predictForFit(wk(ivs), fitA)
+    const hard = p.perIntervalSplitsSeconds.filter((_, i) => i % 2 === 0)
+    const easy = p.perIntervalSplitsSeconds.filter((_, i) => i % 2 === 1)
+    for (const s of hard) expect(s).toBeCloseTo(hard[0], 3)
+    for (const s of easy) expect(s).toBeCloseTo(easy[0], 3)
+    expect(hard[0]).toBeLessThan(splitFromPower(fitA.cpWatts))
+    expect(p.peakRedlinePercent).toBeCloseTo(100, 0)
+    // Sawtooth trending up: each hard segment ends higher than the last.
+    const ends = p.perIntervalRedlinePercent.filter((_, i) => i % 2 === 0)
+    for (let i = 1; i < ends.length; i++) expect(ends[i]).toBeGreaterThan(ends[i - 1])
+  })
+})
+
+describe('time at each Redline level', () => {
+  it('accounts for every second of the session', () => {
+    const p = predictForFit(wk(Array.from({ length: 4 }, () => dur(300, 120))), fitA)
+    const total = p.redlineZones.reduce((s, z) => s + z.workSeconds + z.restSeconds, 0)
+    expect(total).toBeCloseTo(4 * 300 + 3 * 120, 3)
+    expect(p.redlineZones[5].workSeconds + p.redlineZones[5].restSeconds).toBe(0)
+  })
+
+  it('puts a steady UT piece entirely in the 0% row', () => {
+    const p = predictForFit(wk([dur(1200, 0, { band: 'UT2' })]), fitA)
+    expect(p.redlineZones[0].workSeconds).toBeCloseTo(1200, 3)
+    expect(p.peakRedlinePercent).toBeLessThan(1)
+  })
+})
+
+describe('coach zones', () => {
+  it('sets UT bands as a share of threshold and takes threshold from a lactate test', async () => {
+    const { withZones, resolveZones, lactateError, splitFromPower: sfp } = await import('./pacing')
+    // UT percentages only: AT stays at CP.
+    const pct = withZones(fitA, { ut2Pct: 70, ut1Pct: 85 })
+    const ut1 = wk([dur(1200, 0, { band: 'UT1' })])
+    expect(predictForFit(ut1, pct).avgSplitSeconds).toBeCloseTo(sfp(0.85 * fitA.cpWatts), 3)
+    expect(resolveZones(fitA, { ut2Pct: 70, ut1Pct: 85 }).lt1Source).toBe('guide')
+
+    // Lactate test: AT and the UT bands follow the measured second threshold.
+    const lt2 = fitA.cpWatts * 0.94
+    const lac = withZones(fitA, { ut2Pct: 75, ut1Pct: 90, lt1Watts: lt2 * 0.8, lt2Watts: lt2 })
+    const at = predictForFit(wk([dur(600, 0, { band: 'AT' })]), lac)
+    expect(at.avgSplitSeconds).toBeCloseTo(sfp(lt2), 3)
+    expect(predictForFit(ut1, lac).avgSplitSeconds).toBeCloseTo(sfp(0.9 * lt2), 3)
+    // Redline still runs on the performance-fitted CP: AT below CP leaves it at 0.
+    expect(at.peakRedlinePercent).toBeLessThan(1)
+    // Auto intervals are untouched by zone settings.
+    const auto = wk([dur(240, 120), dur(240, 120)])
+    expect(predictForFit(auto, lac).avgSplitSeconds).toBeCloseTo(predictForFit(auto, fitA).avgSplitSeconds, 6)
+
+    // A "threshold" faster than 2K pace is rejected and ignored.
+    const bad = { ut2Pct: 75, ut1Pct: 90, lt2Watts: fitA.p2kWatts * 1.1 }
+    expect(lactateError(bad, fitA.p2kWatts)).not.toBeNull()
+    expect(resolveZones(fitA, bad).atSource).toBe('model')
+  })
+})

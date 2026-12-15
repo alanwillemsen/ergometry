@@ -7,9 +7,16 @@
 // state so the post-workout "Open display" / upload UI can be exercised too.
 // Distance, elapsed time, and interval boundaries advance realistically so
 // the rd-progress bar and rd-target-next labels behave normally.
+//
+// Optional URL parameters (see pm5State.mockOptions) shape the simulation so
+// the heart-rate features can be tried without an erg or a strap:
+//   mockspeed=60   run 60x faster than real time (a 60 min piece in 1 min)
+//   mockhr=140     settled heart rate in bpm; omitted or 0 = no strap
+//   mockdrift=8    percent the heart rate rises per hour after minute 5
+//   mockpace=-9    seconds per 500 m off the target split (negative = faster)
 
 import type { Workout } from '../model/workouts'
-import { extractSpmRange } from '../model/workouts'
+import { intervalRate } from '../model/workouts'
 import type {
   PM5Connection,
   PM5Telemetry,
@@ -35,7 +42,45 @@ export function isMockConnection(c: PM5Connection): c is MockPM5Connection {
   return (c as MockPM5Connection).__mock === true
 }
 
-export function connectMockPM5(): MockPM5Connection {
+export interface MockOptions {
+  /** Simulated seconds per real second. */
+  speed: number
+  /** Settled heart rate in bpm; 0 = no heart-rate strap. */
+  heartRate: number
+  /** Percent rise in heart rate per hour of work, after the first 5 minutes. */
+  driftPctPerHour: number
+  /** Seconds per 500 m added to the target split; negative rows faster. */
+  paceOffsetSeconds: number
+}
+
+export const DEFAULT_MOCK_OPTIONS: MockOptions = {
+  speed: 1,
+  heartRate: 0,
+  driftPctPerHour: 0,
+  paceOffsetSeconds: 0,
+}
+
+// Simulated heart rate during work. It climbs to the settled rate within a
+// few minutes of the start, drifts linearly with total work time, and after
+// each rest climbs back from a partly recovered rate.
+//   workSeconds   work time since the workout began, rests removed
+//   sinceRest     seconds into the current interval
+//   firstInterval false once a rest has been taken
+export function mockHeartRate(
+  workSeconds: number,
+  sinceRest: number,
+  firstInterval: boolean,
+  opts: MockOptions,
+): number {
+  if (opts.heartRate <= 0) return 0
+  const drift = (opts.driftPctPerHour / 100) * (Math.max(0, workSeconds - 300) / 3600)
+  const settled = opts.heartRate * (1 + drift)
+  const dip = firstInterval ? 0.3 * Math.exp(-sinceRest / 60) : 0.15 * Math.exp(-sinceRest / 30)
+  return Math.round(settled * (1 - dip))
+}
+
+export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Connection {
+  const opts: MockOptions = { ...DEFAULT_MOCK_OPTIONS, ...options }
   const listeners = new Set<PM5TelemetryListener>()
   let telemetry: PM5Telemetry | null = null
   let strokes: PM5StrokeRecord[] = []
@@ -81,14 +126,11 @@ export function connectMockPM5(): MockPM5Connection {
     let phaseElapsed = 0
     let endedSticky = false
     let strokeCount = 0
+    let workSeconds = 0
     let lastStrokeAt = -10  // seconds; primes the first stroke quickly
 
-    const tick = () => {
-      const now = performance.now()
-      const dt = (now - lastTickAt) / 1000
-      lastTickAt = now
-      if (endedSticky || dt <= 0) return
-
+    // Advance the simulation by `dt` simulated seconds (at most 1).
+    const step = (dt: number) => {
       const iv = workout.intervals[intervalIdx]
       if (!iv) {
         endedSticky = true
@@ -97,7 +139,8 @@ export function connectMockPM5(): MockPM5Connection {
       const splitFor = perIntervalPaceSeconds?.[intervalIdx]
       // Fallback split: 2:00/500m if prediction wasn't provided (lets the
       // mock degrade gracefully when used outside the prediction path).
-      const splitSec = splitFor && isFinite(splitFor) && splitFor > 0 ? splitFor : 120
+      const splitSec =
+        (splitFor && isFinite(splitFor) && splitFor > 0 ? splitFor : 120) + opts.paceOffsetSeconds
 
       const workDuration =
         iv?.work.kind === 'duration'
@@ -115,13 +158,14 @@ export function connectMockPM5(): MockPM5Connection {
       if (phase === 'work' && iv) {
         const metersPerSec = 500 / splitSec
         elapsedMetersTotal += metersPerSec * dt
+        workSeconds += dt
 
         // Emit a synthetic stroke roughly at the current SPM. Not used by
         // the rowing display (which reads strokeRateSpm), but the upload-
         // payload code path consumes strokes/splits, so we keep them
         // populated for that flow.
         const wobble = 1.5 * Math.sin((phaseElapsed * 2 * Math.PI) / 12)
-        const range = extractSpmRange(iv.notes)
+        const range = intervalRate(iv)
         const center = range ? (range.min + range.max) / 2 : 22
         const spm = Math.max(14, Math.min(50, Math.round(center + wobble)))
         const period = 60 / spm
@@ -139,7 +183,7 @@ export function connectMockPM5(): MockPM5Connection {
             strokeDistanceMeters: metersPerSec * period,
             workPerStrokeJoules: 200,
             strokeCount,
-            heartRate: 0,
+            heartRate: mockHeartRate(workSeconds, phaseElapsed, intervalIdx === 0, opts),
           })
         }
       }
@@ -203,7 +247,7 @@ export function connectMockPM5(): MockPM5Connection {
       // Re-evaluate (intervalIdx may have moved). Re-load iv for telemetry.
       const liveIv = workout.intervals[Math.min(intervalIdx, workout.intervals.length - 1)]
       const wobble = 1.5 * Math.sin((phaseElapsed * 2 * Math.PI) / 12)
-      const liveRange = liveIv ? extractSpmRange(liveIv.notes) : null
+      const liveRange = liveIv ? intervalRate(liveIv) : null
       const liveCenter = liveRange ? (liveRange.min + liveRange.max) / 2 : 22
       const liveSpm =
         endedSticky || phase === 'rest'
@@ -229,6 +273,20 @@ export function connectMockPM5(): MockPM5Connection {
         strokeState: phase === 'work' && !endedSticky ? 4 : 0,
         strokeRateSpm: liveSpm,
         isEnded: endedSticky,
+      }
+    }
+
+    // Each timer tick covers `speed` simulated seconds, taken in steps of at
+    // most one second so strokes and phase changes land where they should.
+    const tick = () => {
+      const now = performance.now()
+      let remaining = ((now - lastTickAt) / 1000) * opts.speed
+      lastTickAt = now
+      if (endedSticky || remaining <= 0) return
+      while (remaining > 0 && !endedSticky) {
+        const dt = Math.min(1, remaining)
+        remaining -= dt
+        step(dt)
       }
       emit()
     }
@@ -279,8 +337,9 @@ export function connectMockPM5(): MockPM5Connection {
         listeners.delete(fn)
       }
     },
-    getStrokes: () => strokes,
-    getSplits: () => splits,
+    // Snapshots, like the real connection: callers compare by reference.
+    getStrokes: () => strokes.slice(),
+    getSplits: () => splits.slice(),
     resetTelemetry: () => {
       telemetry = null
       strokes = []

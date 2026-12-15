@@ -44,15 +44,25 @@ export function buildShareUrl(state: Partial<PersistedState>): string {
 
 // Workout share URL — encodes only the workout definition, not the user's profile.
 // Recipients apply their own 2K time and tier for predictions.
-export function buildWorkoutShareUrl(w: { name: string; intervals: unknown }): string {
+export function buildWorkoutShareUrl(w: {
+  name: string
+  intervals: unknown
+  maxRedline?: number
+}): string {
   const base = `${location.origin}${location.pathname}`
   const intervals = Array.isArray(w.intervals)
     ? w.intervals.map(({ id: _id, ...rest }: Record<string, unknown>) => rest)
     : w.intervals
-  return `${base}#wkt.v1.${b64urlEncode(JSON.stringify({ name: w.name, intervals }))}`
+  const payload: Record<string, unknown> = { name: w.name, intervals }
+  if (typeof w.maxRedline === 'number' && w.maxRedline < 100) payload.maxRedline = w.maxRedline
+  return `${base}#wkt.v1.${b64urlEncode(JSON.stringify(payload))}`
 }
 
-export function readHashWorkout(): { name: string; intervals: unknown[] } | null {
+export function readHashWorkout(): {
+  name: string
+  intervals: unknown[]
+  maxRedline?: number
+} | null {
   if (typeof location === 'undefined' || !location.hash) return null
   const clean = location.hash.replace(/^#/, '')
   if (!clean.startsWith('wkt.v1.')) return null
@@ -61,11 +71,19 @@ export function readHashWorkout(): { name: string; intervals: unknown[] } | null
       name?: unknown
       intervals?: unknown
       segments?: unknown
+      maxRedline?: unknown
     }
     if (typeof parsed?.name !== 'string') return null
     const raw = parsed.intervals ?? parsed.segments
     if (!Array.isArray(raw)) return null
-    return { name: parsed.name, intervals: migrateIntervals(raw) }
+    const out: { name: string; intervals: unknown[]; maxRedline?: number } = {
+      name: parsed.name,
+      intervals: migrateIntervals(raw),
+    }
+    if (typeof parsed.maxRedline === 'number' && isFinite(parsed.maxRedline)) {
+      out.maxRedline = Math.max(0, Math.min(100, parsed.maxRedline))
+    }
+    return out
   } catch {
     return null
   }

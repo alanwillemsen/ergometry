@@ -1,4 +1,7 @@
-import type { Workout, WorkoutPrediction, WorkoutInterval } from './workouts'
+import type { RedlineZone, Workout, WorkoutPrediction, WorkoutInterval } from './workouts'
+import { REDLINE_ZONE_LABELS } from './workouts'
+import type { Band } from './workouts'
+import type { FittedProfile } from './pacing'
 import { bandPower, mortonPowerAtDuration, powerFromSplit, solveSplitForDistanceMorton, splitFromPower } from './pacing'
 
 /**
@@ -127,6 +130,9 @@ export function simulateWorkout(
   decayK = 0,
   initialWbal = wPrimeJoules,
   recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
+  // Called once per integration step with the W'bal after that step. Used to
+  // build the time-in-Redline-zone histogram; omitted on solver iterations.
+  onStep?: (wbal: number, dt: number, isWork: boolean) => void,
 ): SimResult {
   const phases = expandPhases(workout, workPower, restPower)
   let wbal = initialWbal
@@ -155,6 +161,7 @@ export function simulateWorkout(
       }
       if (phase.isWork) workPhaseElapsed += dt
       if (wbal < minWbal) minWbal = wbal
+      if (onStep) onStep(wbal, dt, phase.isWork)
     }
     if (phase.isWork && phase.meters > 0) {
       perIntervalSplit.push((phase.seconds / phase.meters) * 500)
@@ -335,6 +342,94 @@ function applyRestPhase(
   return wbal
 }
 
+// Solo all-out power: the hardest constant power for this interval alone,
+// starting from a full reserve (capped by the Morton ceiling on short reps).
+export function soloMaxPower(
+  interval: WorkoutInterval,
+  cpWatts: number,
+  wPrimeJoules: number,
+  restPower = DEFAULT_REST_POWER,
+  decayK = 0,
+  wPrimeMortonJoules = Infinity,
+  kSeconds = 0,
+  recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
+): number {
+  const solo: Workout = { id: 'solo', name: 'solo', intervals: [interval] }
+  return bisectPower(
+    solo, cpWatts, wPrimeJoules, restPower, 0, decayK,
+    wPrimeMortonJoules, kSeconds, undefined, recoveryAlpha,
+  )
+}
+
+// Below this much headroom over CP the "effort" scale is too compressed to be
+// meaningful (very long pieces, where CP decay pulls solo-max down to ~CP),
+// so paces are pinned as a percent of CP instead.
+const MIN_EFFORT_HEADROOM_W = 1
+
+// Fixed work-power for an interval whose pace is pinned (band, % of CP, or
+// effort), or undefined when the solver is free to choose it.
+function pinnedPower(
+  iv: WorkoutInterval,
+  cpWatts: number,
+  wPrimeJoules: number,
+  restPower: number,
+  decayK: number,
+  wPrimeMortonJoules: number,
+  kSeconds: number,
+  recoveryAlpha: number,
+  bandWatts?: Record<Band, number>,
+): number | undefined {
+  if (iv.band) return bandWatts?.[iv.band] ?? bandPower(iv.band, cpWatts)
+  if (typeof iv.cpPercent === 'number' && iv.cpPercent > 0) {
+    return (iv.cpPercent / 100) * cpWatts
+  }
+  if (typeof iv.effortPercent === 'number' && iv.effortPercent >= 0) {
+    const solo = soloMaxPower(
+      iv, cpWatts, wPrimeJoules, restPower, decayK, wPrimeMortonJoules, kSeconds, recoveryAlpha,
+    )
+    return cpWatts + (iv.effortPercent / 100) * Math.max(0, solo - cpWatts)
+  }
+  return undefined
+}
+
+// Convert an absolute work-power into the profile-relative pin that
+// reproduces it for this athlete: % of CP at or below threshold, effort
+// (share of the CP → solo-max span) above it.
+export function pinFromPower(
+  interval: WorkoutInterval,
+  powerWatts: number,
+  fit: FittedProfile,
+  restPower = DEFAULT_REST_POWER,
+): { cpPercent: number } | { effortPercent: number } {
+  const cp = fit.cpWatts
+  if (powerWatts <= cp) return { cpPercent: (powerWatts / cp) * 100 }
+  const bare: WorkoutInterval = { work: interval.work, rest: interval.rest }
+  const solo = soloMaxPower(
+    bare, cp, fit.wPrimeJoules, restPower, fit.decayK,
+    fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha,
+  )
+  if (solo - cp < MIN_EFFORT_HEADROOM_W) return { cpPercent: (powerWatts / cp) * 100 }
+  return { effortPercent: ((powerWatts - cp) / (solo - cp)) * 100 }
+}
+
+// Power assumed during rest, as a share of CP. A flat wattage is not fair
+// across rowers: 100 W is light paddling for a 6:00 2K but sits above CP for
+// a slow recreational rower, which made "rest" drain their reserve. 0.47
+// reproduces the previous 100 W for the reference rower (7:00 2K,
+// Competitive tier, CP ≈ 212 W), so that rower's predictions are unchanged.
+export const REST_SHARE_OF_CP = 0.47
+
+export function restPowerForFit(fit: FittedProfile): number {
+  return REST_SHARE_OF_CP * fit.cpWatts
+}
+
+export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPrediction {
+  return predictWorkout(
+    workout, fit.cpWatts, fit.wPrimeJoules, restPowerForFit(fit), 0, fit.decayK,
+    fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha, fit.bandWatts,
+  )
+}
+
 // Compute the achievable range of end-of-work W' for the interval at
 // `targetIdx`, given the existing locks on earlier intervals.
 //
@@ -382,7 +477,9 @@ export function computeIntervalBounds(
   // all four strategies below, shrinking the achievable W' range at targetIdx
   // accordingly.
   const subBandPowers = subIntervals.map((iv) =>
-    iv.band ? bandPower(iv.band, cpWatts) : undefined,
+    pinnedPower(
+      iv, cpWatts, wPrimeJoules, restPower, decayK, wPrimeMortonJoules, kSeconds, recoveryAlpha,
+    ),
   )
 
   // Max: all unbanded work at MIN_RECOVERY_POWER (deep in recovery branch).
@@ -644,14 +741,24 @@ export function predictWorkout(
   wPrimeMortonJoules = Infinity,
   kSeconds = 0,
   recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
+  // Coach-set band powers; defaults to the CP-relative bands.
+  bandWatts?: Record<Band, number>,
 ): WorkoutPrediction {
   const N = workout.intervals.length
 
   // Pre-compute band powers for every interval. Banded intervals get a fixed
   // power derived directly from CP; α-scaling skips them.
   const bandPowers: (number | undefined)[] = workout.intervals.map((iv) =>
-    iv.band ? bandPower(iv.band, cpWatts) : undefined,
+    pinnedPower(
+      iv, cpWatts, wPrimeJoules, restPower, decayK, wPrimeMortonJoules, kSeconds, recoveryAlpha,
+      bandWatts,
+    ),
   )
+
+  // Workout-level max Redline → floor on W'bal for Auto intervals. A caller-
+  // supplied safety margin still applies if it is the stricter of the two.
+  const maxRedline = Math.max(0, Math.min(100, workout.maxRedline ?? 100))
+  const floorJoules = Math.max(safetyJoules, (1 - maxRedline / 100) * wPrimeJoules)
 
   // Partition intervals into sub-problems at lock boundaries. Each sub-problem
   // either ends with a lock (criterion: hit target W') or is the unlocked tail
@@ -673,7 +780,7 @@ export function predictWorkout(
 
     const criterion: SubCriterion = hasLock
       ? { type: 'target', wbal: (lockPct! / 100) * wPrimeJoules }
-      : { type: 'safety', joules: safetyJoules }
+      : { type: 'safety', joules: floorJoules }
 
     const subPowers = solveSubProblem(
       subWorkout,
@@ -708,8 +815,19 @@ export function predictWorkout(
     }
   }
 
+  const redlineZones: RedlineZone[] = REDLINE_ZONE_LABELS.map((label) => ({
+    label, workSeconds: 0, restSeconds: 0,
+  }))
   const sim = simulateWorkout(
     workout, finalPowers, cpWatts, wPrimeJoules, restPower, decayK, undefined, recoveryAlpha,
+    (wbal, dt, isWork) => {
+      const r = (1 - wbal / wPrimeJoules) * 100
+      // Small tolerance at the top so a solve that lands on exactly 100
+      // isn't counted as "over" through bisection noise.
+      const z = r < 1 ? 0 : r <= 25 ? 1 : r <= 50 ? 2 : r <= 75 ? 3 : r <= 100.05 ? 4 : 5
+      if (isWork) redlineZones[z].workSeconds += dt
+      else redlineZones[z].restSeconds += dt
+    },
   )
 
   // Compute total WORK meters/time (for display) — excludes rests
@@ -742,5 +860,8 @@ export function predictWorkout(
     totalMeters: totalWorkMeters,
     finalWPrimeJoules: sim.finalWbal,
     perIntervalWbalPercent,
+    perIntervalRedlinePercent: perIntervalWbalPercent.map((p) => 100 - p),
+    peakRedlinePercent: (1 - sim.minWbal / wPrimeJoules) * 100,
+    redlineZones,
   }
 }

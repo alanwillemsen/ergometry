@@ -1,0 +1,219 @@
+import { describe, expect, it } from 'vitest'
+import {
+  driftSessions,
+  liveDrift,
+  rowDrift,
+  rowDriftMessage,
+  sessionStrokes,
+  workoutDrift,
+  type HrSample,
+  type PieceStroke,
+} from './drift'
+import { bandMaxPower, fitProfile, splitFromPower, withZones, zoneMaxSplits } from './pacing'
+
+// One sample every 5 s; heart rate is `hrAt(t)`.
+function samples(untilSeconds: number, hrAt: (t: number) => number): HrSample[] {
+  const out: HrSample[] = []
+  for (let t = 0; t <= untilSeconds; t += 5) out.push({ t, hr: hrAt(t) })
+  return out
+}
+
+describe('liveDrift', () => {
+  it('reports no heart rate when every reading is zero', () => {
+    expect(liveDrift(samples(900, () => 0)).state).toBe('no-hr')
+  })
+
+  it('stays in settling for the first 10 minutes', () => {
+    expect(liveDrift(samples(590, () => 140)).state).toBe('settling')
+  })
+
+  it('is ok when heart rate holds near the baseline', () => {
+    const d = liveDrift(samples(1800, () => 140))
+    expect(d.state).toBe('ok')
+    if (d.state === 'ok') expect(d.deltaBeats).toBeCloseTo(0, 5)
+  })
+
+  it('warns once heart rate is more than 5% over the baseline', () => {
+    // 140 through minute 10, then 150 (7.1% up).
+    const d = liveDrift(samples(1800, (t) => (t < 600 ? 140 : 150)))
+    expect(d.state).toBe('warn')
+    if (d.state === 'warn') {
+      expect(d.baseline).toBeCloseTo(140, 5)
+      expect(d.deltaBeats).toBeCloseTo(10, 5)
+    }
+  })
+
+  it('does not warn at a 4% rise', () => {
+    expect(liveDrift(samples(1800, (t) => (t < 600 ? 150 : 156))).state).toBe('ok')
+  })
+})
+
+// A piece at a constant 2:20 split (3.571 m/s), one stroke every 3 s.
+function piece(untilSeconds: number, hrAt: (t: number) => number, speedAt: (t: number) => number = () => 500 / 140): PieceStroke[] {
+  const out: PieceStroke[] = []
+  let meters = 0
+  for (let t = 0; t <= untilSeconds; t += 3) {
+    meters += speedAt(t) * 3
+    out.push({ t, meters, hr: hrAt(t) })
+  }
+  return out
+}
+
+describe('rowDrift', () => {
+  it('rejects a row under 40 minutes', () => {
+    expect(rowDrift(piece(1800, () => 140))).toEqual({ qualifies: false, reason: 'too-short' })
+  })
+
+  it('rejects a row without heart rate', () => {
+    expect(rowDrift(piece(3600, () => 0))).toEqual({ qualifies: false, reason: 'no-hr' })
+  })
+
+  it('rejects a row where the split moved more than 2%', () => {
+    const fading = piece(3600, () => 140, (t) => (t < 1950 ? 500 / 140 : 500 / 146))
+    expect(rowDrift(fading)).toEqual({ qualifies: false, reason: 'unsteady' })
+  })
+
+  it('calls a flat heart rate steady', () => {
+    const d = rowDrift(piece(3600, () => 140))
+    expect(d.qualifies && d.verdict).toBe('steady')
+  })
+
+  it('ignores the first 5 minutes while heart rate climbs', () => {
+    const d = rowDrift(piece(3600, (t) => (t < 300 ? 100 : 140)))
+    expect(d.qualifies && d.driftPct).toBeCloseTo(0, 5)
+  })
+
+  it('calls a large rise high', () => {
+    // Linear 140 → 160 from minute 5 to the end: halves average 145 and 155.
+    const d = rowDrift(piece(3600, (t) => 140 + (20 * Math.max(0, t - 300)) / 3300))
+    expect(d.qualifies).toBe(true)
+    if (d.qualifies) {
+      expect(d.driftPct).toBeGreaterThan(5)
+      expect(d.verdict).toBe('high')
+      expect(rowDriftMessage(d)).toMatch(/^Heart rate rose \d+ bpm .*probably above your LT1.*not drinking/)
+    }
+  })
+})
+
+describe('sessions', () => {
+  const rest = (seconds: number) => ({ kind: 'duration', seconds })
+  const iv = (band: string | undefined, seconds: number) => ({ band, rest: rest(seconds) })
+
+  // Strokes every 3 s for `minutes` of interval `idx`, times restarting at 0.
+  // Heart rate dips after a rest and otherwise follows `hrAt(work seconds)`.
+  function interval(idx: number, minutes: number, hrAt: (work: number) => number) {
+    const out = []
+    for (let e = 3; e <= minutes * 60; e += 3) {
+      const work = idx * minutes * 60 + e
+      const dip = idx > 0 && e < 90 ? 20 : 0
+      out.push({
+        intervalIndex: idx,
+        elapsedSeconds: e,
+        distanceMeters: 1000 + work * 3.5,
+        heartRate: hrAt(work) - dip,
+      })
+    }
+    return out
+  }
+  const threeByThirty = (hrAt: (work: number) => number) => [
+    ...interval(0, 30, hrAt),
+    ...interval(1, 30, hrAt),
+    ...interval(2, 30, hrAt),
+  ]
+  const workout = [iv('UT2', 180), iv('UT2', 180), iv('UT2', 0)]
+
+  it('joins same-zone intervals separated by short rests', () => {
+    expect(driftSessions(workout)).toEqual([[0, 1, 2]])
+  })
+
+  it('splits on a long rest, a zone change or a non-zone interval', () => {
+    expect(driftSessions([iv('UT2', 600), iv('UT2', 60), iv('UT1', 60), iv('AT', 60), iv('UT1', 0)])).toEqual([
+      [0],
+      [1],
+      [2],
+      [4],
+    ])
+  })
+
+  it('puts a session on one clock of work time', () => {
+    const s = sessionStrokes(threeByThirty(() => 140), [0, 1, 2])
+    expect(s[s.length - 1].t).toBe(5400)
+    expect(s[s.length - 1].meters).toBeCloseTo((5400 - 3 * 3) * 3.5, 6) // each interval is measured from its first stroke
+    expect(s.filter((x) => x.unsettled)).toHaveLength(2 * 39)
+  })
+
+  it('reads 3 x 30 min as one 90-minute session after the row', () => {
+    // 10% per hour of work: high over 90 minutes, though no single
+    // 30-minute interval would qualify.
+    const d = workoutDrift(threeByThirty((w) => 140 * (1 + (0.1 * Math.max(0, w - 300)) / 3600)), workout)
+    expect(d.qualifies).toBe(true)
+    if (d.qualifies) expect(d.verdict).toBe('high')
+  })
+
+  it('does not count the dip after each rest as a fall in heart rate', () => {
+    const d = workoutDrift(threeByThirty(() => 140), workout)
+    expect(d.qualifies).toBe(true)
+    if (d.qualifies) expect(d.driftPct).toBeCloseTo(0, 6)
+  })
+
+  it('carries the live baseline across rests', () => {
+    const strokes = threeByThirty((w) => 140 * (1 + (0.1 * Math.max(0, w - 300)) / 3600))
+    const upTo = (idx: number, elapsed: number) =>
+      liveDrift(
+        sessionStrokes(
+          strokes.filter((s) => s.intervalIndex < idx || (s.intervalIndex === idx && s.elapsedSeconds <= elapsed)),
+          [0, 1, 2].filter((i) => i <= idx),
+        ),
+      )
+    expect(upTo(0, 1790).state).toBe('ok')
+    // Just after the rest: heart rate shown, no comparison yet.
+    const early = upTo(1, 60)
+    expect(early.state).toBe('settling')
+    if (early.state === 'settling') expect(early.hr).toBeLessThan(135)
+    expect(upTo(2, 1500).state).toBe('warn')
+  })
+})
+
+describe('zone max', () => {
+  // 8:00 2K, Competitive tier: LT2 power is 70% of 2K power.
+  const fit = withZones(fitProfile({ twoKSeconds: 480, tier: 'competitive' }), { ut2Pct: 75, ut1Pct: 90 })
+
+  it('UT2 max is LT1, 87% of LT2 power', () => {
+    expect(bandMaxPower('UT2', fit)).toBeCloseTo(0.87 * fit.cpWatts, 6)
+    expect(splitFromPower(bandMaxPower('UT2', fit)!)).toBeCloseTo(141.6, 0)
+  })
+
+  it('UT1 max is LT2', () => {
+    expect(bandMaxPower('UT1', fit)).toBeCloseTo(fit.cpWatts, 6)
+  })
+
+  it('AT has no max', () => {
+    expect(bandMaxPower('AT', fit)).toBeNull()
+  })
+
+  it('uses a measured LT1 when one is entered', () => {
+    const measured = withZones(fitProfile({ twoKSeconds: 480, tier: 'competitive' }), {
+      ut2Pct: 75,
+      ut1Pct: 90,
+      lt1Watts: 118,
+    })
+    expect(bandMaxPower('UT2', measured)).toBe(118)
+  })
+
+  it('shows no max when the UT2 target is already above LT1', () => {
+    const high = withZones(fitProfile({ twoKSeconds: 480, tier: 'competitive' }), { ut2Pct: 89, ut1Pct: 95 })
+    expect(bandMaxPower('UT2', high)).toBeNull()
+  })
+
+  it('falls back to the guide when no zone settings are attached', () => {
+    const bare = fitProfile({ twoKSeconds: 480, tier: 'competitive' })
+    expect(bandMaxPower('UT2', bare)).toBeCloseTo(0.87 * bare.cpWatts, 6)
+  })
+
+  it('maps intervals to max splits, null for non-band intervals', () => {
+    const maxes = zoneMaxSplits([{ band: 'UT2' }, {}, { band: 'AT' }], fit)
+    expect(maxes[0]).toBeCloseTo(141.6, 0)
+    expect(maxes[1]).toBeNull()
+    expect(maxes[2]).toBeNull()
+  })
+})

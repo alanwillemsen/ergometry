@@ -2,6 +2,8 @@ export interface SavedWorkout {
   id: string
   name: string
   intervals: unknown // EditableInterval[] at runtime
+  // Workout-level Redline ceiling, 0–100. Absent means 100.
+  maxRedline?: number
 }
 
 export interface PersistedState {
@@ -11,6 +13,13 @@ export interface PersistedState {
   customPeakPowerInput?: string
   sixKInput: string
   savedWorkouts: SavedWorkout[]
+  // Zone settings: UT2/UT1 as % of threshold, plus optional lactate-test
+  // splits as typed. Absent = defaults.
+  zones?: { ut2Pct?: number; ut1Pct?: number; lt1Split?: string; lt2Split?: string }
+  // Coach's squad list (RosterRower[] at runtime). Never put in share links.
+  roster?: unknown
+  rosterDefaultTier?: string
+  squadWorkoutId?: string
 }
 
 const KEY = 'key-workouts-state-v5'
@@ -42,6 +51,8 @@ export function saveState(state: Partial<PersistedState>): void {
 //   - Legacy `restKind` is dropped.
 //   - Empty `restValue` (old "no rest" encoding) becomes "0:00", matching the
 //     current UI where the rest input always shows m:ss.
+//   - Legacy `lockedWbalPercent` (battery remaining) becomes `redlineTarget`
+//     (reserve spent, as a share of the workout max — 100 for old saves).
 export function migrateIntervals(raw: unknown): unknown[] {
   if (!Array.isArray(raw)) return []
   const out: unknown[] = []
@@ -65,6 +76,10 @@ export function migrateIntervals(raw: unknown): unknown[] {
       rest.restValue = '0:00'
     }
     delete rest.restKind
+    if (typeof rest.lockedWbalPercent === 'number' && typeof rest.redlineTarget !== 'number') {
+      rest.redlineTarget = Math.max(0, Math.min(100, 100 - rest.lockedWbalPercent))
+    }
+    delete rest.lockedWbalPercent
     if (typeof rest.restValue !== 'string' || rest.restValue.trim() === '') {
       rest.restValue = '0:00'
     }

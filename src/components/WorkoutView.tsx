@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { FittedProfile } from '../model/pacing'
+import { zoneMaxSplits, type FittedProfile } from '../model/pacing'
 import {
   WorkoutBuilder,
   buildWorkoutFromIntervals,
   emptyInterval,
   ensureIntervalIds,
+  normalizeMaxRedline,
   type EditableInterval,
 } from './WorkoutBuilder'
 import { PM5Controls } from './PM5Controls'
-import { predictWorkout } from '../model/wprime'
+import { predictForFit } from '../model/wprime'
 import type { PM5State } from '../lib/pm5State'
 import type { Concept2State } from '../lib/concept2State'
 
@@ -22,7 +23,8 @@ export interface WorkoutViewProps {
   concept2: Concept2State
   initialName?: string
   initialIntervals?: EditableInterval[]
-  onSave?: (name: string, intervals: EditableInterval[]) => void
+  initialMaxRedline?: number
+  onSave?: (name: string, intervals: EditableInterval[], maxRedline: number) => void
   onDelete?: () => void
   onEdit?: () => void
   onCopy?: () => void
@@ -46,6 +48,7 @@ export function WorkoutView({
   concept2,
   initialName,
   initialIntervals,
+  initialMaxRedline,
   onSave,
   onDelete,
   onEdit,
@@ -57,23 +60,22 @@ export function WorkoutView({
     const src = initialIntervals && initialIntervals.length > 0 ? initialIntervals : [emptyInterval()]
     return ensureIntervalIds(src)
   })
+  const [maxRedline, setMaxRedline] = useState(() => normalizeMaxRedline(initialMaxRedline))
   const [subTab, setSubTab] = useState<SubTab>('builder')
 
-  const workout = useMemo(() => buildWorkoutFromIntervals(name, intervals), [name, intervals])
+  const workout = useMemo(
+    () => buildWorkoutFromIntervals(name, intervals, maxRedline),
+    [name, intervals, maxRedline],
+  )
   const prediction = useMemo(() => {
     if (!workout || !fit) return null
-    return predictWorkout(
-      workout,
-      fit.cpWatts,
-      fit.wPrimeJoules,
-      undefined,
-      0,
-      fit.decayK,
-      fit.wPrimeMortonJoules,
-      fit.kSeconds,
-      fit.recoveryAlpha,
-    )
+    return predictForFit(workout, fit)
   }, [workout, fit])
+
+  const maxSplits = useMemo(
+    () => (workout && fit ? zoneMaxSplits(workout.intervals, fit) : undefined),
+    [workout, fit],
+  )
 
   const isView = mode === 'view-saved' || mode === 'view-preset'
 
@@ -99,9 +101,9 @@ export function WorkoutView({
   } else if (mode === 'view-preset' && onCopy) {
     primaryBtn = { label: 'Copy to my workouts', onClick: onCopy }
   } else if (mode === 'edit' && onSave) {
-    primaryBtn = { label: 'Update workout', onClick: () => onSave(name, intervals) }
+    primaryBtn = { label: 'Update workout', onClick: () => onSave(name, intervals, maxRedline) }
   } else if (mode === 'create' && onSave) {
-    primaryBtn = { label: 'Save', onClick: () => onSave(name, intervals) }
+    primaryBtn = { label: 'Save', onClick: () => onSave(name, intervals, maxRedline) }
   }
 
   return (
@@ -148,10 +150,12 @@ export function WorkoutView({
             fit={fit}
             name={name}
             intervals={intervals}
+            maxRedline={maxRedline}
             readOnly={isView}
             onChange={(patch) => {
               if (patch.name !== undefined) setName(patch.name)
               if (patch.intervals !== undefined) setIntervals(patch.intervals)
+              if (patch.maxRedline !== undefined) setMaxRedline(patch.maxRedline)
             }}
           />
           {(showDelete || primaryBtn) && (
@@ -188,6 +192,7 @@ export function WorkoutView({
           <PM5Controls
             workout={workout}
             prediction={prediction}
+            maxSplits={maxSplits}
             pm5={pm5}
             concept2={concept2}
           />

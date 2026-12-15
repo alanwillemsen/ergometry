@@ -11,8 +11,9 @@ export type Rest =
 // Traditional rowing training bands, ordered from lightest to hardest.
 // Each band pins the work-power directly from the athlete's fitted profile
 // (see bandPower in pacing.ts) rather than being solved from a W' target.
-// "Max" is a virtual selection in the UI (absence of a band — the solver
-// pushes to the Morton ceiling) and is not represented in the Band union.
+// "Auto" is a virtual selection in the UI (absence of any target — the solver
+// picks one shared effort level so the workout peaks at its max Redline) and
+// is not represented in the Band union.
 export type Band = 'UT2' | 'UT1' | 'AT'
 export const BANDS: Band[] = ['UT2', 'UT1', 'AT']
 
@@ -26,6 +27,20 @@ export interface WorkoutInterval {
   // When set, pin this interval's work-power to the band's target (derived
   // from the fitted profile). Band overrides lockedWbalPercent.
   band?: Band
+  // Pinned sub-threshold pace as a percent of CP (e.g. 92 → 0.92·CP). Set
+  // when the user types a split at or below AT pace. Profile-relative, so
+  // the split rescales with the athlete.
+  cpPercent?: number
+  // Pinned above-threshold pace: percent of the way from CP to this
+  // interval's solo all-out power (the power that would empty a full reserve
+  // in exactly this interval). 100 = all-out from fresh; values above 100 are
+  // kept (and are infeasible for everyone). Set when the user types a split
+  // faster than AT pace.
+  effortPercent?: number
+  // Prescribed stroke rate (strokes per minute), a single value when
+  // min === max. A constraint for the rower, not a model input: the predicted
+  // split does not depend on it. With the split it fixes the work per stroke.
+  rate?: { min: number; max: number }
   // Optional free-form coaching note for this interval (e.g. "r22-24, neg
   // split rep 1"). Display-only — predictor and PM5 programming ignore it.
   // The rowing display scans this string for a stroke-rate pattern via
@@ -61,11 +76,46 @@ export function extractSpmRange(notes: string | undefined): { min: number; max: 
   )
 }
 
+// Parse a rate field: "20", "18-20", "r20", "20 spm". Null when empty or not
+// a plausible stroke rate.
+export function parseRate(text: string | undefined): { min: number; max: number } | null {
+  const t = (text ?? '').trim()
+  if (!t) return null
+  const m = t.match(/^r?\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:spm)?$/i)
+  if (!m) return null
+  const lo = Number(m[1])
+  const hi = m[2] ? Number(m[2]) : lo
+  if (lo < 14 || hi > 50 || lo > hi) return null
+  return { min: lo, max: hi }
+}
+
+// The interval's stroke-rate target: the structured field when set, else a
+// rate found in the notes (how rates were written before the field existed).
+export function intervalRate(iv: {
+  rate?: { min: number; max: number }
+  notes?: string
+}): { min: number; max: number } | null {
+  return iv.rate ?? extractSpmRange(iv.notes)
+}
+
 export interface Workout {
   id: string
   name: string
   intervals: WorkoutInterval[]
+  // Workout-level ceiling on Redline (0–100, default 100). Redline is the
+  // share of W' spent: 0 = reserve untouched, 100 = empty (end of an all-out
+  // race). Auto intervals are solved so the workout's peak lands on this.
+  maxRedline?: number
 }
+
+// Time spent in one Redline band over the whole session, split into work and
+// rest so the chart can show how much of the time was spent recovering.
+export interface RedlineZone {
+  label: string
+  workSeconds: number
+  restSeconds: number
+}
+export const REDLINE_ZONE_LABELS = ['0%', '1–25%', '25–50%', '50–75%', '75–100%', 'over 100%']
 
 export interface WorkoutPrediction {
   avgSplitSeconds: number
@@ -74,4 +124,11 @@ export interface WorkoutPrediction {
   totalMeters: number
   finalWPrimeJoules: number
   perIntervalWbalPercent: number[]
+  // Redline (100 − W'bal %) at the end of each interval's work phase. Not
+  // clamped: above 100 means the typed pace is not physically achievable.
+  perIntervalRedlinePercent: number[]
+  // Highest Redline reached anywhere in the session.
+  peakRedlinePercent: number
+  // Parallel to REDLINE_ZONE_LABELS.
+  redlineZones: RedlineZone[]
 }

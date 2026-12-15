@@ -10,7 +10,16 @@ function sameRest(a: Rest, b: Rest): boolean {
   return a.seconds === (b as typeof a).seconds
 }
 function sameInterval(a: WorkoutInterval, b: WorkoutInterval): boolean {
-  return sameRep(a.work, b.work) && sameRest(a.rest, b.rest)
+  return (
+    sameRep(a.work, b.work) &&
+    sameRest(a.rest, b.rest) &&
+    // Different targets mean different splits, so e.g. alternating hard/easy
+    // segments of equal length must not collapse into one "N ×" line.
+    a.band === b.band &&
+    a.cpPercent === b.cpPercent &&
+    a.effortPercent === b.effortPercent &&
+    a.lockedWbalPercent === b.lockedWbalPercent
+  )
 }
 
 export interface IntervalGroup {

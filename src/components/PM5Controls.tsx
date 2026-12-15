@@ -8,11 +8,13 @@ import { RowingDisplay } from './RowingDisplay'
 export interface PM5ControlsProps {
   workout: Workout | null
   prediction: WorkoutPrediction | null
+  // Per-interval max split for UT2 / UT1 pieces (see zoneMaxSplits).
+  maxSplits?: Array<number | null>
   pm5: PM5State
   concept2: Concept2State
 }
 
-export function PM5Controls({ workout, prediction, pm5, concept2 }: PM5ControlsProps) {
+export function PM5Controls({ workout, prediction, maxSplits, pm5, concept2 }: PM5ControlsProps) {
   const [showDisplay, setShowDisplay] = useState(false)
 
   // Open the display AND request fullscreen synchronously inside the same
@@ -142,6 +144,7 @@ export function PM5Controls({ workout, prediction, pm5, concept2 }: PM5ControlsP
           prediction={prediction}
           conn={pm5.conn}
           concept2={concept2}
+          maxSplits={maxSplits}
           onClose={() => setShowDisplay(false)}
           onRestart={startWorkout}
         />
