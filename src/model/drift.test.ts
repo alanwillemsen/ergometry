@@ -9,7 +9,7 @@ import {
   type HrSample,
   type PieceStroke,
 } from './drift'
-import { bandMaxPower, fitProfile, splitFromPower, withZones, zoneMaxSplits } from './pacing'
+import { bandMaxPower, fitProfile, paceZone, splitFromPower, withZones, zoneMaxSplits } from './pacing'
 
 // One sample every 5 s; heart rate is `hrAt(t)`.
 function samples(untilSeconds: number, hrAt: (t: number) => number): HrSample[] {
@@ -215,5 +215,29 @@ describe('zone max', () => {
     expect(maxes[0]).toBeCloseTo(141.6, 0)
     expect(maxes[1]).toBeNull()
     expect(maxes[2]).toBeNull()
+  })
+})
+
+describe('paceZone', () => {
+  // UT2 for a 7:54.8 2K, Competitive tier: target 2:27.1, max 2:20.0.
+  const z = (live: number) => paceZone(live, 147.1, 140.0)
+
+  it('colours the splits of a real 3 x 20 min row', () => {
+    expect(z(141.1)).toBe('near')
+    expect(z(145.5)).toBe('on')
+    expect(z(147.0)).toBe('on')
+  })
+
+  it('is over only past the max, and slow well behind the target', () => {
+    expect(z(139.4)).toBe('over')
+    expect(z(139.8)).toBe('near')
+    expect(z(143.1)).toBe('on')
+    expect(z(149.0)).toBe('on')
+    expect(z(149.2)).toBe('slow')
+  })
+
+  it('keeps half of a narrow zone for on-target', () => {
+    expect(paceZone(137.5, 138, 134)).toBe('on')
+    expect(paceZone(135.5, 138, 134)).toBe('near')
   })
 })

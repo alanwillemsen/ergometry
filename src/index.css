@@ -1420,7 +1420,9 @@ code {
 }
 /* Rowing faster than the zone's max: the big number itself turns amber, so
    the warning reads without glasses. */
-.rd-target-value.is-over { color: #ffb020; }
+.rd-target-value.is-on { color: #3ddc5a; }
+.rd-target-value.is-near { color: #ffb020; }
+.rd-target-value.is-over { color: #ff4d4d; }
 .rd-max {
   font-size: 11vh;
   color: #999;
@@ -1428,7 +1430,8 @@ code {
   letter-spacing: 0.03em;
   line-height: 0.95;
 }
-.rd-max.is-over { color: #ffb020; font-weight: 700; }
+.rd-max.is-near { color: #ffb020; font-weight: 700; }
+.rd-max.is-over { color: #ff4d4d; font-weight: 700; }
 .rd-hr {
   margin-top: 3vh;
   font-size: 11vh;

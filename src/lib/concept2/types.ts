@@ -35,7 +35,8 @@ export type Concept2WorkoutType =
 
 // Per-stroke entry the Logbook uses to render the workout pace graph.
 //   t   — elapsed time in tenths of a second
-//   d   — cumulative distance in meters
+//   d   — distance in tenths of a metre (the Logbook showed 4252 m as 424.6
+//         when this was sent in whole metres)
 //   p   — pace per 500m in tenths of a second (e.g. 1105 = 1:50.5)
 //   spm — strokes per minute at that stroke
 //   hr  — heart rate (0 when no HR strap)

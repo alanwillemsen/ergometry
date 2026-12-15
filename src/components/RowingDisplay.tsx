@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PM5Connection, PM5StrokeRecord, PM5Telemetry } from '../lib/pm5'
+import { paceZone } from '../model/pacing'
 import { driftSessions, liveDrift, rowDriftMessage, sessionStrokes, workoutDrift } from '../model/drift'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
 import { formatSplit, formatDuration } from '../lib/time'
@@ -46,8 +47,6 @@ function intervalPlannedSeconds(iv: Workout['intervals'][number], split: number)
 // Live pace is averaged over this many strokes (about 15 s) so one hard
 // stroke does not trip the "faster than max" colour.
 const LIVE_PACE_STROKES = 5
-// Seconds per 500 m the live pace must beat the max by before it counts.
-const OVER_MAX_MARGIN_SECONDS = 0.5
 
 export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, onClose, onRestart }: RowingDisplayProps) {
   const [telemetry, setTelemetry] = useState<PM5Telemetry | null>(() => conn.getTelemetry())
@@ -214,18 +213,22 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     [isZonePiece, session, strokes, intervalIdx, pieceStrokes.length],
   )
   const livePace = useMemo(() => {
-    const last = pieceStrokes.slice(-LIVE_PACE_STROKES)
-    if (last.length < 3) return null
-    const seconds = last.reduce((a, s) => a + s.driveTimeSec + s.recoveryTimeSec, 0)
-    const meters = last.reduce((a, s) => a + s.strokeDistanceMeters, 0)
-    return meters > 0 ? (500 * seconds) / meters : null
+    // Pace from the erg's own clock and distance across the last few strokes.
+    // Dividing drive + recovery time by the per-stroke distance reads about
+    // 6% fast on a real PM5, which wrongly showed rowers as over the max.
+    const last = pieceStrokes.slice(-(LIVE_PACE_STROKES + 1))
+    if (last.length < 4) return null
+    const seconds = last[last.length - 1].elapsedSeconds - last[0].elapsedSeconds
+    const meters = last[last.length - 1].distanceMeters - last[0].distanceMeters
+    return seconds > 0 && meters > 0 ? (500 * seconds) / meters : null
   }, [pieceStrokes])
-  const overMax =
-    !isResting &&
-    !isEnded &&
-    maxSplit !== null &&
-    livePace !== null &&
-    livePace < maxSplit - OVER_MAX_MARGIN_SECONDS
+  // Colour of the target: green on target, amber close to the max, red past
+  // it, plain white when slower than the target or before a pace is known.
+  const zone =
+    !isResting && !isEnded && maxSplit !== null && livePace !== null
+      ? paceZone(livePace, targetSplit, maxSplit)
+      : null
+  const zoneClass = zone && zone !== 'slow' ? ` is-${zone}` : ''
   const showHr = !isResting && !isEnded && drift !== null && drift.state !== 'no-hr'
 
   // After the row: drift over the longest piece, when it qualifies.
@@ -333,12 +336,12 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
             </>
           ) : (
             <>
-              <div className={`rd-target-value${isResting ? ' is-rest' : overMax ? ' is-over' : ''}`}>
+              <div className={`rd-target-value${isResting ? ' is-rest' : zoneClass}`}>
                 {isResting ? 'REST' : formatSplit(targetSplit)}
               </div>
               {!isResting && <div className="rd-target-unit">/500m target</div>}
               {!isResting && maxSplit !== null && (
-                <div className={`rd-max${overMax ? ' is-over' : ''}`}>
+                <div className={`rd-max${zone === 'near' || zone === 'over' ? zoneClass : ''}`}>
                   max {formatSplit(maxSplit)}
                 </div>
               )}

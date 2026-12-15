@@ -75,18 +75,21 @@ export interface BuildUploadArgs {
   completedAt?: Date
 }
 
-// PM5 stroke → Concept2 stroke_data entry. SPM and pace are derived from the
-// stroke's drive+recovery period; pace is in tenths of a second per 500m to
-// match the top-level `time` field's units.
-function strokeToPayload(s: PM5StrokeRecord): Concept2StrokeRecord {
+// PM5 stroke → Concept2 stroke_data entry. SPM comes from the stroke's
+// drive+recovery period. Pace comes from the time and distance covered since
+// the previous stroke of the same interval: drive+recovery time over the
+// per-stroke distance reads about 6% fast against the PM5's own interval pace.
+// Pace is in tenths of a second per 500m, distance in tenths of a metre.
+function strokeToPayload(s: PM5StrokeRecord, i: number, all: PM5StrokeRecord[]): Concept2StrokeRecord {
   const periodSec = s.driveTimeSec + s.recoveryTimeSec
   const spm  = periodSec > 0 ? Math.round(60 / periodSec) : 0
-  const paceTenths = s.strokeDistanceMeters > 0
-    ? Math.round((periodSec * 500 / s.strokeDistanceMeters) * 10)
-    : 0
+  const prev = i > 0 && all[i - 1].intervalIndex === s.intervalIndex ? all[i - 1] : null
+  const dt = prev ? s.elapsedSeconds - prev.elapsedSeconds : periodSec
+  const dd = prev ? s.distanceMeters - prev.distanceMeters : s.strokeDistanceMeters
+  const paceTenths = dt > 0 && dd > 0 ? Math.round((dt * 500 / dd) * 10) : 0
   return {
     t:   Math.max(0, Math.round(s.elapsedSeconds * 10)),
-    d:   Math.max(0, Math.round(s.distanceMeters)),
+    d:   Math.max(0, Math.round(s.distanceMeters * 10)),
     p:   Math.max(0, paceTenths),
     spm: Math.max(0, spm),
     hr:  Math.max(0, Math.round(s.heartRate)),
