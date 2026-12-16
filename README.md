@@ -1,27 +1,43 @@
 # Ergometry
 
-A small web app that predicts the average split you can hold for any Concept2 erg workout — presets or your own — from a single 2K time, using a Critical Power + W′ model with a Morton sprint ceiling and the Skiba/Bartram W′bal fatigue simulator. Optionally connect a PM5 over Bluetooth to row the workout live and upload the result to your Concept2 Logbook.
+A web app for writing an erg workout once and having every rower see it at their own pace. A coach or rower sets each interval by training zone; the app turns that into target splits from the rower's 2K, loads the workout onto a Concept2 PM5, and shows while they row whether they are still in the zone the workout was written for.
 
-Source: <https://github.com/alanwillemsen/ergometry>
+Live: <https://ergometry.vercel.app> · Source: <https://github.com/alanwillemsen/ergometry>
 
 ## Why this exists
 
-The reference pace chart (`Copy of Key Workout Chart.xlsx`) uses fixed multipliers on the 2K split for each workout. That works "okay" for time-based pieces at one implicit fitness profile but has two flaws:
+Two things go wrong between a training plan and the erg.
 
-1. It doesn't account for **tier** — the same 2K time at a very aerobic athlete vs. a sprint-biased athlete implies different sustainable power at longer durations.
-2. For **distance-based** pieces, the rep duration itself depends on the athlete's pace, which the CP/W′ model captures naturally via a cubic in split.
+1. **Workouts are hard to communicate.** "3 × 12′ at AT, 4′ rest" means a different split for every rower, and working it out by hand from a pace chart is slow and easy to get wrong. Here a workout is stored relative to the rower, never as fixed splits, so one share link gives each person who opens it their own targets.
+2. **Rowers drift out of the intended zone.** Steady rows creep too fast and stop being steady; hard pieces start too fast and fall apart. The app gives a target split for every interval, the fastest split still inside the zone, and a live display that changes colour as the rower moves from on pace to too fast.
 
-A surprise from the math: with a fixed CP / P<sub>2K</sub> ratio, the fractional gap between 1K and 2K pace is actually *scale-invariant* in 2K time. So the distance-piece "flaw" is smaller than it first appears. The real issue is tier-agnosticism, which affects all workouts.
+The splits come from a critical-power model fitted to a 2K time and a tier. The model is the means, not the point: it is there so the targets suit the rower without a lab test.
 
 ## Features
 
-- **Profile** — enter a 2K (or a 2K/6K pair) and pick a tier; everything else is derived.
-- **Workouts** — target splits for your own drag-to-reorder list of workouts, filterable by training zone. New users start with seven: one per zone and two tests. The builder sets each interval by zone, by dragging a pace bar, or as Best effort.
-- **Share links** — profiles and workouts encode into the URL (base64url hash); tabs and the explainer route to real paths (`/profile`, `/workouts`, `/science`) so any view is copy-pasteable.
-- **The science** — a paper-style write-up of the math and physiology behind the model.
-- **PM5 live mode** — connect a Concept2 PM5 over Web Bluetooth, program the workout onto the erg via CSAFE, and watch a full-screen live display (split, pace, interval-of-N, HR) while you row.
-- **Concept2 Logbook** — authorize once via OAuth, then upload finished workouts (with stroke- and split-level detail) straight to your logbook.
-- **Local-first** — all profile and workout data lives in `localStorage`; nothing is sent anywhere except a Logbook upload you explicitly trigger.
+- **Profile**: enter a 2K (or a 2K and 6K) and pick a tier. That sets the two thresholds (LT1 and LT2), the five training zones, and a table of predicted results for the standard tests (2K, 5K, 6K, 10K, 30′, 60′).
+- **Workouts**: a drag-to-reorder list of your own workouts, each showing its target splits and time in each zone, filterable by zone. New users start with seven: one per zone and two tests.
+- **Workout editor**: set each interval by zone (UT2, UT1, AT, TR, AN), by dragging a pace bar marked with LT1, LT2 and 2K pace, or as Best effort, where the app finds the fastest splits the whole session allows. A bar on each interval shows how much of the rower's reserve above LT2 (W′) is used by its end.
+- **Share links**: a workout or profile is encoded in the URL. A shared workout carries zones and relative efforts, so each rower who opens it sees their own splits.
+- **PM5 live mode**: connect a Concept2 PM5 over Web Bluetooth, load the workout onto the erg, and row to a full-screen target. The target is white when slower than target, green on pace, amber near the top of the zone and red past it.
+- **Heart-rate drift**: on long steady rows the display warns when heart rate has risen more than 5% above its early-session level at the same pace, and the summary afterwards rates the drift.
+- **Concept2 Logbook**: authorize once via OAuth, then upload finished workouts with stroke and split detail.
+- **Glossary and the science**: every term and abbreviation is defined in the app, and a paper-style page covers the model and its references.
+- **Local-first**: profile and workouts live in `localStorage`. Nothing is sent anywhere except a Logbook upload you trigger.
+
+## Training zones
+
+Zones are set by power as a percentage of LT2 power, where LT2 is the model's critical power unless a lactate test is entered.
+
+| Zone | Range | Default target |
+|---|---|---|
+| UT2 | below LT1 | 75% of LT2 power |
+| UT1 | LT1 to 95% of LT2 power | 90% of LT2 power |
+| AT | 95% to 105% of LT2 power | LT2 power |
+| TR | 105% of LT2 power to 2K power | middle of the range |
+| AN | 2K power and above | 2K power |
+
+LT1 is estimated at 87% of LT2 power. The UT2 and UT1 targets are a coach's choice and can be changed in Profile, as can both thresholds from a lactate step test. The 5% band around LT2 for AT is a convention, not a measurement.
 
 ## Model
 
@@ -36,7 +52,7 @@ Recovery τ (α-blend):    τ = (1−α)·τ_Skiba + α·τ_Bartram
                            τ_Bartram = 2287.2·(CP − P)^(-0.688)           (elite, ~5× faster)
 ```
 
-For a given workout, the app bisects over work-pace to find the highest constant power at which W′ stays ≥ a small safety floor through the last rep. Distance-based reps have their duration derived from that pace each iteration, so the distance-vs-duration interaction is baked in. Each interval's power is capped by its own **Morton ceiling** — for short reps this rises toward P<sub>peak</sub>, for long reps it merges with the CP+W′/t curve (so 2K+ predictions are unchanged). Per-interval W′ "locks" partition the workout into sub-problems solved in sequence.
+For a given workout, the app bisects over work-pace to find the highest constant power at which W′ stays ≥ a small safety floor through the last rep. Distance-based reps have their duration derived from that pace each iteration, so the distance-vs-duration interaction is baked in. Each interval's power is capped by its own **Morton ceiling** — for short reps this rises toward P<sub>peak</sub>, for long reps it merges with the CP+W′/t curve (so 2K+ predictions are unchanged). Intervals set by zone or pinned to a split are held fixed, and the solver paces the Best effort intervals around them. A workout-level setting limits how much of W′ Best effort may use (100% by default).
 
 ### Tier → CP / P<sub>2K</sub> ratio
 
@@ -66,7 +82,7 @@ Custom starts from Competitive-tier priors and lets you replace any of them with
 ```
 npm install
 npm run dev    # vite at http://localhost:5173
-npm test       # vitest unit tests (power↔split, CP/W′ fit, Morton, W'bal, predictWorkout, card grouping)
+npm test       # vitest unit tests (model, zones, drift, workout categories, card grouping)
 npm run lint   # eslint
 npm run build  # type-check + static output in dist/
 ```
@@ -80,34 +96,45 @@ VITE_CONCEPT2_CLIENT_ID=…
 VITE_CONCEPT2_CLIENT_SECRET=…
 ```
 
-The redirect URI is derived at runtime from `window.location.origin + /auth/concept2/callback`; register every origin you use (localhost, LAN IP, tunnel) in the Concept2 app's redirect-URI list. With the vars unset, the rest of the app works and the Logbook affordance shows an "unconfigured" hint. Append `?mockpm5=1` to drive a synthetic PM5 for local UI work without hardware.
+The redirect URI is derived at runtime from `window.location.origin + /auth/concept2/callback`; register every origin you use (localhost, LAN IP, tunnel) in the Concept2 app's redirect-URI list. With the vars unset, the rest of the app works and the Logbook affordance shows an "unconfigured" hint. Append `?mockpm5=1` to drive a synthetic PM5 for local UI work without hardware; `mockspeed`, `mockpace`, `mockhr` and `mockdrift` adjust how it rows.
 
 ## File map
 
 ```
 src/
 ├── model/
-│   ├── pacing.ts         power↔split, tier→CP/W′, Morton ceiling, least-squares fit, Newton solvers
-│   ├── wprime.ts         Skiba/Bartram W'bal simulator, CP decay, bisection predictWorkout
+│   ├── pacing.ts         power↔split, tier→CP/W′, Morton ceiling, training zones, zone max, pace colours
+│   ├── wprime.ts         Skiba/Bartram W'bal simulator, CP decay, workout solver, per-interval limits
+│   ├── drift.ts          heart-rate drift: sessions, live warning, after-row rating
 │   ├── workouts.ts       Rep / interval / Workout / WorkoutPrediction types
 │   ├── tiers.ts          Tier defs: CP ratio, peak ratio, recovery α
-│   ├── presets.ts        Preset workout catalog, grouped
-│   └── cardGrouping.ts   Groups preset cards for display
+│   ├── starters.ts       The seven workouts a new user starts with
+│   ├── category.ts       Files a workout under a zone or Test for the list filter
+│   ├── presets.ts        Standard test and interval definitions
+│   ├── roster.ts         Squad roster parsing (Squad tab is currently switched off)
+│   └── cardGrouping.ts   Collapses repeated intervals into "4 × …" lines on cards
 ├── components/
-│   ├── TierInsight.tsx   CP, W′, sustainable split, implied 6K / 60′
-│   ├── WorkoutList.tsx   Preset groups + saved workouts (dnd-kit reorder)
-│   ├── WorkoutCard.tsx
-│   ├── WorkoutView.tsx   Workout detail: builder + predicted splits + live mode
-│   ├── WorkoutBuilder.tsx Custom workout editor (controlled)
-│   ├── PM5Controls.tsx   Connect / program the PM5
-│   ├── RowingDisplay.tsx Full-screen live telemetry while rowing
-│   ├── Concept2Link.tsx  Connect / disconnect the Logbook
+│   ├── TierInsight.tsx      CP, W′, sustainable split for the profile
+│   ├── TestPredictions.tsx  Predicted results for the standard tests
+│   ├── ZoneSettings.tsx     Zone targets and lactate-test thresholds
+│   ├── Glossary.tsx         Terms, zones and shorthand
+│   ├── WorkoutList.tsx      Saved workouts with zone filter (dnd-kit reorder)
+│   ├── WorkoutCard.tsx      One workout: split, zone chips, interval lines
+│   ├── WorkoutView.tsx      Workout detail: editor, PM5 tab, unsaved-changes prompt
+│   ├── WorkoutBuilder.tsx   Interval editor: zone pills, compact rows, Best effort setting
+│   ├── PaceBar.tsx          Draggable pace strip marked with LT1, LT2 and 2K pace
+│   ├── RedlineChart.tsx     Work time in each zone and reserve used
+│   ├── PM5Controls.tsx      Connect / program the PM5
+│   ├── RowingDisplay.tsx    Full-screen live display while rowing
+│   ├── Concept2Link.tsx     Connect / disconnect the Logbook
 │   ├── Concept2Callback.tsx OAuth redirect handler
-│   └── NerdGuide.tsx     Paper-style model explainer
+│   ├── SquadSheet.tsx       Squad target sheet (switched off)
+│   └── NerdGuide.tsx        "The science": paper-style model write-up
 ├── lib/
 │   ├── time.ts           parse/format m:ss.t
 │   ├── storage.ts        localStorage (v5)
 │   ├── urlState.ts       base64url URL hash encode/decode (share links)
+│   ├── platform.ts       Browser and device checks (iOS, Web Bluetooth)
 │   ├── pm5.ts            PM5 Web Bluetooth: CSAFE control + telemetry stream
 │   ├── pm5State.ts       usePM5 hook
 │   ├── mockPM5.ts        synthetic PM5 for dev (?mockpm5=1)
@@ -115,7 +142,7 @@ src/
 │   └── concept2/         Logbook OAuth client, tokens, upload payload, config
 ├── App.tsx
 ├── main.tsx
-└── index.css             CSS variables, light/dark
+└── index.css             CSS variables, light/dark, zone colours
 scripts/
 ├── sanity.mjs            Table of predicted splits across tiers/2K times
 ├── calibrate.mjs         Fit CP ratio from (2K, 6K) fleet data
@@ -146,6 +173,8 @@ Regenerate with `npx tsx scripts/plot-decay.mjs` after any change to `DECAY_COEF
 
 ## Known limits
 
+- **Zone edges.** LT1 at 87% of LT2 power and the 5% band for AT are conventions drawn from rowing literature, not measurements of the individual. A lactate test replaces the thresholds.
+- **Heart-rate drift.** The 5% warning level is a rule of thumb; it needs a heart-rate belt and a steady pace to mean anything.
 - **Rest intensity.** Fixed at 100 W in the simulator (light paddle). Users who fully stop recover slightly faster; users who row @ 2:30 pace recover slightly less. Not currently exposed in the UI.
 - **Sub-second reps.** Tabata-style 20″/10″ uses sub-second integration steps, but the τ formula itself is coarse at those timescales.
 - **Sprint extrapolation.** The Morton ceiling gives a finite, physiologically-bounded power at short durations (no blow-up), but it's an extrapolation off the 2K anchor unless you supply a measured peak in the Custom tier. This tool targets steady-state and interval workouts, not all-out single sprints.
