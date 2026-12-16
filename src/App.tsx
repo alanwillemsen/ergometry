@@ -33,6 +33,10 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
 type Tab = 'profile' | 'workouts' | 'squad'
+
+// The Squad tab is switched off. Its code and any saved roster are kept, so
+// setting this to true brings it back as it was.
+const SHOW_SQUAD: boolean = false
 type Route = Tab | 'nerd'
 type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
@@ -44,13 +48,14 @@ type ViewState =
 function routeFromPath(pathname: string): Route | null {
   if (pathname === '/profile') return 'profile'
   if (pathname === '/workouts') return 'workouts'
-  if (pathname === '/squad') return 'squad'
-  if (pathname === '/nerdsplanation') return 'nerd'
+  if (pathname === '/squad') return SHOW_SQUAD ? 'squad' : 'workouts'
+  // '/nerdsplanation' is the page's old address; links to it still work.
+  if (pathname === '/science' || pathname === '/nerdsplanation') return 'nerd'
   return null
 }
 
 function pathForRoute(r: Route): string {
-  return r === 'nerd' ? '/nerdsplanation' : `/${r}`
+  return r === 'nerd' ? '/science' : `/${r}`
 }
 
 const DEFAULTS = {
@@ -209,7 +214,7 @@ function App() {
   const [squadWorkoutId, setSquadWorkoutId] = useState<string>(init.squadWorkoutId)
   const [shareStatuses, setShareStatuses] = useState<Record<string, 'copied' | 'error'>>({})
 
-  // UI state — `route` is the URL-bound page (profile, workouts, nerdsplanation).
+  // UI state — `route` is the URL-bound page (profile, workouts, squad, the science page).
   // `activeTab` is the currently-active tab; equals route when route is a tab,
   // and is preserved as a fallback target when route is 'nerd' (so closing the
   // NerdGuide returns to the tab the user was on).
@@ -273,7 +278,7 @@ function App() {
   useEffect(() => {
     const handlePop = (e: PopStateEvent) => {
       // Always sync route from the current URL — covers back/forward between
-      // /profile, /workouts, and /nerdsplanation.
+      // /profile, /workouts, /squad and /science.
       const r = routeFromPath(location.pathname)
         ?? (isFirstTimeLike(loadState()) ? 'profile' : 'workouts')
       if (r !== 'nerd') setLastTab(r)
@@ -589,7 +594,7 @@ function App() {
     <div className="app">
       <header className="app-header">
         <h1>Ergometry</h1>
-        <p>Predict splits for any erg workout.</p>
+        <p>Target splits for any erg workout.</p>
       </header>
 
       {route === 'nerd' ? (
@@ -603,14 +608,20 @@ function App() {
         <summary>How it works</summary>
         <ol>
           <li>
-            <strong>Profile</strong> — enter your 2K and pick a tier. Got a recent, all-out 6K? Use <em>Custom</em> — it fits your pace-fade from real data instead of a population average.
+            <strong>Profile</strong>: enter your 2K and pick a tier. That sets your two thresholds (LT1 and LT2) and your five training zones: UT2, UT1, AT, TR and AN. Have a recent all-out 6K? Choose <em>Custom</em> and the app fits your own fade from 2K to 6K instead of an average rower's.
           </li>
           <li>
-            <strong>Workouts</strong> — see predicted splits for presets, or add your own. Tap a saved card to edit it.
+            <strong>Workouts</strong>: open a preset or build your own. Give each interval a zone, drag the pace bar to an exact split, or choose <em>Best effort</em> and the app finds the fastest splits you can hold across the whole session.
           </li>
+          <li>
+            <strong>Row it</strong>: connect a Concept2 PM5 over Bluetooth to load the workout onto the erg and row to a full-screen target. The target changes colour as you go from on pace to too fast, and long steady rows warn you if your heart rate drifts up. Afterwards, upload the row to your Concept2 Logbook.
+          </li>
+          {SHOW_SQUAD && <li>
+            <strong>Squad</strong>: for coaches. Enter your rowers' 2K times to get everyone's target splits for one workout on a single sheet.
+          </li>}
         </ol>
         <p className="hint">
-          Predictions use a critical-power model tuned from your profile. Your data stays in this browser.
+          Targets are estimates from a critical-power model fitted to your profile. Your data stays in this browser.
         </p>
         <p className="hint">
           <button
@@ -618,9 +629,9 @@ function App() {
             className="link-button nerd-link"
             onClick={() => navigate('nerd')}
           >
-            Nerdsplanation →
+            The science →
           </button>
-          <span className="nerd-link-hint"> the math &amp; physiology, paper-style.</span>
+          <span className="nerd-link-hint"> the model, the maths and the references.</span>
         </p>
       </details>
 
@@ -642,14 +653,14 @@ function App() {
         >
           Workouts
         </button>
-        <button
+        {SHOW_SQUAD && <button
           role="tab"
           aria-selected={activeTab === 'squad'}
           className={`tab-btn${activeTab === 'squad' ? ' active' : ''}`}
           onClick={() => navigate('squad')}
         >
           Squad
-        </button>
+        </button>}
       </nav>
 
       {activeTab === 'profile' && (
@@ -845,9 +856,9 @@ function App() {
 
       {activeTab === 'workouts' && (
         <section className="panel">
-          <h2>Predicted splits</h2>
+          <h2>Target splits</h2>
           <p className="panel-intro">
-            Target splits for preset workouts and anything you've saved. Tap <em>+ Add workout</em> to build your own, or tap a saved card to edit it.
+            The splits to aim for in preset workouts and anything you've saved. Tap <em>+ Add workout</em> to build your own, or tap a saved card to edit it.
           </p>
           <WorkoutList
             fit={fit}
@@ -862,7 +873,7 @@ function App() {
           />
         </section>
       )}
-      {activeTab === 'squad' && (
+      {SHOW_SQUAD && activeTab === 'squad' && (
         <section className="panel">
           <h2>Squad sheet</h2>
           <SquadSheet
@@ -880,7 +891,7 @@ function App() {
       </>)}
 
       <footer className="app-footer">
-        <p>Predictions are estimates — your own pace is the ground truth.</p>
+        <p>Targets are estimates. Your own pace is the ground truth.</p>
         <p className="footer-links">
           <a
             href="https://github.com/alanwillemsen/ergometry"

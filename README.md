@@ -17,8 +17,8 @@ A surprise from the math: with a fixed CP / P<sub>2K</sub> ratio, the fractional
 
 - **Profile** — enter a 2K (or a 2K/6K pair) and pick a tier; everything else is derived.
 - **Workouts** — predicted splits for a grouped preset catalog plus a drag-to-reorder list of your own. A controlled builder edits intervals, rests, bands, and per-interval W′ locks.
-- **Share links** — profiles and workouts encode into the URL (base64url hash); tabs and the explainer route to real paths (`/profile`, `/workouts`, `/nerdsplanation`) so any view is copy-pasteable.
-- **Nerdsplanation** — a paper-style write-up of the math and physiology behind the model.
+- **Share links** — profiles and workouts encode into the URL (base64url hash); tabs and the explainer route to real paths (`/profile`, `/workouts`, `/science`) so any view is copy-pasteable.
+- **The science** — a paper-style write-up of the math and physiology behind the model.
 - **PM5 live mode** — connect a Concept2 PM5 over Web Bluetooth, program the workout onto the erg via CSAFE, and watch a full-screen live display (split, pace, interval-of-N, HR) while you row.
 - **Concept2 Logbook** — authorize once via OAuth, then upload finished workouts (with stroke- and split-level detail) straight to your logbook.
 - **Local-first** — all profile and workout data lives in `localStorage`; nothing is sent anywhere except a Logbook upload you explicitly trigger.

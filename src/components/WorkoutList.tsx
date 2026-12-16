@@ -102,6 +102,7 @@ export function WorkoutList({
                       id={sw.id}
                       workout={w ?? { id: sw.id, name: sw.name, intervals: [] }}
                       prediction={savedPredictions.get(sw.id) ?? null}
+                      fit={fit}
                       shareStatus={shareStatuses[sw.id]}
                       isOwned
                       onOpen={() => onOpenSavedWorkout(sw.id)}
@@ -126,6 +127,7 @@ export function WorkoutList({
                 key={w.id}
                 workout={w}
                 prediction={presetPredictions.get(w.id) ?? null}
+                fit={fit}
                 onOpen={() => onOpenPreset(w.id)}
               />
             ))}

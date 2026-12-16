@@ -10,11 +10,13 @@ export interface PM5ControlsProps {
   prediction: WorkoutPrediction | null
   // Per-interval max split for UT2 / UT1 pieces (see zoneMaxSplits).
   maxSplits?: Array<number | null>
+  // Training zone each interval's split lands in.
+  zones?: string[]
   pm5: PM5State
   concept2: Concept2State
 }
 
-export function PM5Controls({ workout, prediction, maxSplits, pm5, concept2 }: PM5ControlsProps) {
+export function PM5Controls({ workout, prediction, maxSplits, zones, pm5, concept2 }: PM5ControlsProps) {
   const [showDisplay, setShowDisplay] = useState(false)
 
   // Open the display AND request fullscreen synchronously inside the same
@@ -145,6 +147,7 @@ export function PM5Controls({ workout, prediction, maxSplits, pm5, concept2 }: P
           conn={pm5.conn}
           concept2={concept2}
           maxSplits={maxSplits}
+          zones={zones}
           onClose={() => setShowDisplay(false)}
           onRestart={startWorkout}
         />

@@ -15,6 +15,8 @@ export interface RowingDisplayProps {
   // Fastest split still inside the zone, per interval; null where the
   // interval is not a UT2 or UT1 piece. Shown as "max" under the target.
   maxSplits?: Array<number | null>
+  // Training zone each interval's split lands in; falls back to the picked band.
+  zones?: string[]
   onClose: () => void
   // Re-program the PM5 with the same workout. Surfaced as the "Restart"
   // button on the DONE screen so the rower doesn't have to back out to
@@ -48,7 +50,7 @@ function intervalPlannedSeconds(iv: Workout['intervals'][number], split: number)
 // stroke does not trip the "faster than max" colour.
 const LIVE_PACE_STROKES = 5
 
-export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, onClose, onRestart }: RowingDisplayProps) {
+export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, zones, onClose, onRestart }: RowingDisplayProps) {
   const [telemetry, setTelemetry] = useState<PM5Telemetry | null>(() => conn.getTelemetry())
   // Per-stroke records so far. They carry heart rate and stroke pace, and
   // live in the connection, so closing and reopening the display loses nothing.
@@ -185,7 +187,13 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
 
   // Zone pieces (UT2 / UT1) get a max split and, with a heart-rate strap, a
   // drift readout against the rower's own heart rate in minutes 5 to 10.
-  const band = workout.intervals[intervalIdx]?.band
+  // The zone the split lands in decides this, so a typed or dragged split in
+  // UT2 is treated the same as the UT2 pill.
+  const zoned = useMemo(
+    () => workout.intervals.map((iv, i) => ({ band: zones?.[i] ?? iv.band, rest: iv.rest })),
+    [workout, zones],
+  )
+  const band = zoned[intervalIdx]?.band
   const isZonePiece = band === 'UT2' || band === 'UT1'
   const maxSplit = isZonePiece ? (maxSplits?.[intervalIdx] ?? null) : null
   const pieceStrokes = useMemo(
@@ -195,8 +203,8 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   // Heart rate is compared across the whole session: this interval plus any
   // same-zone intervals before it that were separated only by short rests.
   const session = useMemo(
-    () => driftSessions(workout.intervals).find((g) => g.includes(intervalIdx)),
-    [workout, intervalIdx],
+    () => driftSessions(zoned).find((g) => g.includes(intervalIdx)),
+    [zoned, intervalIdx],
   )
   const drift = useMemo(
     () =>
@@ -233,8 +241,8 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
 
   // After the row: drift over the longest piece, when it qualifies.
   const driftSummary = useMemo(
-    () => (isEnded ? rowDriftMessage(workoutDrift(strokes, workout.intervals)) : null),
-    [isEnded, strokes, workout],
+    () => (isEnded ? rowDriftMessage(workoutDrift(strokes, zoned)) : null),
+    [isEnded, strokes, zoned],
   )
 
   // When the PM5 starts a fresh workout, elapsed drops back near zero and

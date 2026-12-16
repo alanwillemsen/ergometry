@@ -424,10 +424,69 @@ export function restPowerForFit(fit: FittedProfile): number {
 }
 
 export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPrediction {
-  return predictWorkout(
-    workout, fit.cpWatts, fit.wPrimeJoules, restPowerForFit(fit), 0, fit.decayK,
-    fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha, fit.bandWatts,
-  )
+  const run = (w: Workout) =>
+    predictWorkout(
+      w, fit.cpWatts, fit.wPrimeJoules, restPowerForFit(fit), 0, fit.decayK,
+      fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha, fit.bandWatts,
+    )
+  // Locks the rower cannot meet are replaced, for the calculation only, by
+  // what actually happens. The stored lock is left untouched.
+  //   Too low   An interval locked to end with more reserve than it starts
+  //             with is held at its starting level (rowing at critical
+  //             power): refilling is what the UT2 and UT1 targets are for.
+  //   Too high  A short interval cannot spend as much as asked. The solver
+  //             paces the intervals after a lock as if the lock had been met,
+  //             so the lock is set to what the interval really reaches.
+  // Where an interval starts depends on the ones before it, so locks are
+  // corrected front to back, one per pass.
+  let w = workout
+  let p = run(w)
+  for (let pass = 0; pass < 3 * workout.intervals.length; pass++) {
+    const start = p.perIntervalStartRedlinePercent
+    const end = p.perIntervalRedlinePercent
+    let fixed: number | null = null
+    const i = w.intervals.findIndex((iv, j) => {
+      if (iv.band || typeof iv.lockedWbalPercent !== 'number') return false
+      const asked = 100 - iv.lockedWbalPercent
+      if (asked < start[j] - 0.05) fixed = 100 - start[j]
+      else if (asked > end[j] + 0.05) fixed = 100 - end[j]
+      else return false
+      return true
+    })
+    if (i < 0 || fixed === null) break
+    const lock: number = fixed
+    w = { ...w, intervals: w.intervals.map((iv, j) => (j === i ? { ...iv, lockedWbalPercent: lock } : iv)) }
+    p = run(w)
+  }
+  return p
+}
+
+// The hardest each interval can be rowed, given everything else in the
+// workout as set: the most reserve it can use (a Redline percent) and the
+// split that takes. A short interval cannot spend the whole reserve however
+// hard it is rowed, and no interval can be held faster than this split, so
+// the editor's two sliders stop here. It is found by asking that interval
+// for the workout max and reading what the model reaches.
+export interface IntervalLimit {
+  maxRedline: number
+  fastestSplit: number
+}
+
+export function intervalLimits(workout: Workout, fit: FittedProfile): IntervalLimit[] {
+  const max = typeof workout.maxRedline === 'number' ? workout.maxRedline : 100
+  return workout.intervals.map((_, i) => {
+    const trial: Workout = {
+      ...workout,
+      intervals: workout.intervals.map((x, j) =>
+        j === i ? { work: x.work, rest: x.rest, lockedWbalPercent: 100 - max } : x,
+      ),
+    }
+    const p = predictForFit(trial, fit)
+    return {
+      maxRedline: Math.min(max, p.perIntervalRedlinePercent[i]),
+      fastestSplit: p.perIntervalSplitsSeconds[i],
+    }
+  })
 }
 
 // Compute the achievable range of end-of-work W' for the interval at
@@ -852,6 +911,22 @@ export function predictWorkout(
       : splitFromPower(finalPowers[0])
 
   const perIntervalWbalPercent = sim.perIntervalWbal.map((w) => (w / wPrimeJoules) * 100)
+  // Where each interval starts: the previous interval's end, after its rest.
+  const perIntervalStartRedlinePercent = workout.intervals.map((_, i) =>
+    i === 0
+      ? 0
+      : (1 -
+          applyRestPhase(
+            workout.intervals[i - 1],
+            sim.perIntervalWbal[i - 1],
+            cpWatts,
+            wPrimeJoules,
+            restPower,
+            recoveryAlpha,
+          ) /
+            wPrimeJoules) *
+        100,
+  )
 
   return {
     avgSplitSeconds: avgSplit,
@@ -861,6 +936,7 @@ export function predictWorkout(
     finalWPrimeJoules: sim.finalWbal,
     perIntervalWbalPercent,
     perIntervalRedlinePercent: perIntervalWbalPercent.map((p) => 100 - p),
+    perIntervalStartRedlinePercent,
     peakRedlinePercent: (1 - sim.minWbal / wPrimeJoules) * 100,
     redlineZones,
   }

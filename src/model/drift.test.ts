@@ -9,7 +9,22 @@ import {
   type HrSample,
   type PieceStroke,
 } from './drift'
-import { bandMaxPower, fitProfile, paceZone, splitFromPower, withZones, zoneMaxSplits } from './pacing'
+import {
+  bandMaxPower,
+  fitProfile,
+  formatTimeLeft,
+  paceZone,
+  timeLeftAtSplit,
+  powerFromSplit,
+  splitFromPower,
+  trainingZoneFloors,
+  trainingZoneOf,
+  withZones,
+  intervalZones,
+  zoneMaxSplits,
+  zonePillPower,
+  zoneWorkSeconds,
+} from './pacing'
 
 // One sample every 5 s; heart rate is `hrAt(t)`.
 function samples(untilSeconds: number, hrAt: (t: number) => number): HrSample[] {
@@ -210,11 +225,22 @@ describe('zone max', () => {
     expect(bandMaxPower('UT2', bare)).toBeCloseTo(0.87 * bare.cpWatts, 6)
   })
 
-  it('maps intervals to max splits, null for non-band intervals', () => {
-    const maxes = zoneMaxSplits([{ band: 'UT2' }, {}, { band: 'AT' }], fit)
+  it('gives a max to any split that lands in UT2 or UT1, by split not by pill', () => {
+    const lt2 = fit.cpWatts
+    const at = (share: number) => splitFromPower(share * lt2)
+    const maxes = zoneMaxSplits([at(0.75), at(0.8), at(0.9), at(1.0), at(1.3)], fit)
     expect(maxes[0]).toBeCloseTo(141.6, 0)
-    expect(maxes[1]).toBeNull()
-    expect(maxes[2]).toBeNull()
+    expect(maxes[1]).toBeCloseTo(141.6, 0)
+    expect(maxes[2]).toBeCloseTo(splitFromPower(lt2), 6)
+    expect(maxes[3]).toBeNull()
+    expect(maxes[4]).toBeNull()
+  })
+
+  it('sends TR and AN pills to the middle of TR and to 2K pace', () => {
+    expect(trainingZoneOf(zonePillPower('TR', fit), fit)).toBe('TR')
+    expect(zonePillPower('AN', fit)).toBeCloseTo(fit.p2kWatts, 6)
+    expect(zonePillPower('UT2', fit)).toBeCloseTo(0.75 * fit.cpWatts, 6)
+    expect(intervalZones([splitFromPower(0.75 * fit.cpWatts), 110], fit)).toEqual(['UT2', 'AN'])
   })
 })
 
@@ -239,5 +265,76 @@ describe('paceZone', () => {
   it('keeps half of a narrow zone for on-target', () => {
     expect(paceZone(137.5, 138, 134)).toBe('on')
     expect(paceZone(135.5, 138, 134)).toBe('near')
+  })
+})
+
+describe('training zones', () => {
+  const fit = withZones(fitProfile({ twoKSeconds: 474.8, tier: 'competitive' }), { ut2Pct: 75, ut1Pct: 90 })
+  const lt2 = fit.cpWatts
+
+  it('puts the edges at LT1, 5% either side of LT2, and 2K power', () => {
+    const f = trainingZoneFloors(fit)
+    expect(f.UT1).toBeCloseTo(0.87 * lt2, 6)
+    expect(f.AT).toBeCloseTo(0.95 * lt2, 6)
+    expect(f.TR).toBeCloseTo(1.05 * lt2, 6)
+    expect(f.AN).toBeCloseTo(fit.p2kWatts, 6)
+    expect(splitFromPower(f.UT1)).toBeCloseTo(140.0, 0)
+    expect(splitFromPower(f.AN)).toBeCloseTo(118.7, 1)
+  })
+
+  it('places each band target in its own zone', () => {
+    expect(trainingZoneOf(0.75 * lt2, fit)).toBe('UT2')
+    expect(trainingZoneOf(0.9 * lt2, fit)).toBe('UT1')
+    expect(trainingZoneOf(lt2, fit)).toBe('AT')
+    expect(trainingZoneOf(1.2 * lt2, fit)).toBe('TR')
+    expect(trainingZoneOf(fit.p2kWatts, fit)).toBe('AN')
+    expect(trainingZoneOf(1.1 * fit.p2kWatts, fit)).toBe('AN')
+  })
+
+  it('adds up work time by zone for time and distance pieces', () => {
+    const ut2 = splitFromPower(0.75 * lt2)
+    const tr = splitFromPower(1.2 * lt2)
+    const s = zoneWorkSeconds(
+      [
+        { work: { kind: 'duration', seconds: 1800 } },
+        { work: { kind: 'distance', meters: 1000 } },
+        { work: { kind: 'duration', seconds: 600 } },
+      ],
+      [ut2, tr, ut2],
+      fit,
+    )
+    expect(s.UT2).toBe(2400)
+    expect(s.TR).toBeCloseTo(2 * tr, 6)
+    expect(s.UT1 + s.AT + s.AN).toBe(0)
+    expect(powerFromSplit(tr)).toBeGreaterThan(1.05 * lt2)
+  })
+})
+
+describe('time left to exhaustion', () => {
+  const fit = fitProfile({ twoKSeconds: 474.8, tier: 'competitive' })
+
+  it('is sustainable at or below critical power', () => {
+    expect(timeLeftAtSplit(40, splitFromPower(fit.cpWatts), fit).kind).toBe('sustainable')
+    expect(timeLeftAtSplit(0, splitFromPower(0.75 * fit.cpWatts), fit).kind).toBe('sustainable')
+  })
+
+  it('from fresh at 2K pace is the 2K time', () => {
+    const t = timeLeftAtSplit(0, 474.8 / 4, fit)
+    expect(t.kind).toBe('seconds')
+    if (t.kind === 'seconds') expect(t.seconds).toBeCloseTo(474.8, 3)
+  })
+
+  it('is reserve left over the drain rate, and empty at 100%', () => {
+    const split = splitFromPower(fit.cpWatts + 10)
+    const t = timeLeftAtSplit(63, split, fit)
+    if (t.kind === 'seconds') expect(t.seconds).toBeCloseTo((0.37 * fit.wPrimeJoules) / 10, 3)
+    expect(timeLeftAtSplit(100, split, fit).kind).toBe('empty')
+  })
+
+  it('reads in rounded, plain words', () => {
+    expect(formatTimeLeft({ kind: 'seconds', seconds: 1071 })).toBe('about 18 min left')
+    expect(formatTimeLeft({ kind: 'seconds', seconds: 200 })).toBe('about 3.5 min left')
+    expect(formatTimeLeft({ kind: 'seconds', seconds: 42 })).toBe('about 40 s left')
+    expect(formatTimeLeft({ kind: 'empty' })).toBe('nothing left')
   })
 })

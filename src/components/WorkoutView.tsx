@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { zoneMaxSplits, type FittedProfile } from '../model/pacing'
+import { intervalZones, zoneMaxSplits, type FittedProfile } from '../model/pacing'
 import {
   WorkoutBuilder,
   buildWorkoutFromIntervals,
@@ -73,8 +73,12 @@ export function WorkoutView({
   }, [workout, fit])
 
   const maxSplits = useMemo(
-    () => (workout && fit ? zoneMaxSplits(workout.intervals, fit) : undefined),
-    [workout, fit],
+    () => (prediction && fit ? zoneMaxSplits(prediction.perIntervalSplitsSeconds, fit) : undefined),
+    [prediction, fit],
+  )
+  const zones = useMemo(
+    () => (prediction && fit ? intervalZones(prediction.perIntervalSplitsSeconds, fit) : undefined),
+    [prediction, fit],
   )
 
   const isView = mode === 'view-saved' || mode === 'view-preset'
@@ -193,6 +197,7 @@ export function WorkoutView({
             workout={workout}
             prediction={prediction}
             maxSplits={maxSplits}
+            zones={zones}
             pm5={pm5}
             concept2={concept2}
           />

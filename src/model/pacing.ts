@@ -249,17 +249,37 @@ export function bandMaxPower(band: Band, fit: FittedProfile): number | null {
   return max
 }
 
-// Per-interval max split (seconds per 500 m) for a workout, null where the
-// interval is not a UT2 or UT1 band piece.
+// Per-interval max split (seconds per 500 m): the fastest split still in the
+// zone, for intervals whose split lands in UT2 (max LT1) or below LT2 in UT1
+// (max LT2). Null elsewhere. The zone comes from the split, not from which
+// target was picked, so a typed or dragged split in UT2 gets a max as well.
 export function zoneMaxSplits(
-  intervals: ReadonlyArray<{ band?: Band }>,
+  splitsSeconds: ReadonlyArray<number>,
   fit: FittedProfile,
 ): Array<number | null> {
-  return intervals.map((iv) => {
-    if (!iv.band) return null
-    const w = bandMaxPower(iv.band, fit)
-    return w === null ? null : splitFromPower(w)
+  const lt2 = fit.bandWatts?.AT ?? fit.cpWatts
+  return splitsSeconds.map((split) => {
+    if (!(split > 0) || !isFinite(split)) return null
+    const power = powerFromSplit(split)
+    const zone = trainingZoneOf(power, fit)
+    const max = zone === 'UT2' ? trainingZoneFloors(fit).UT1 : zone === 'UT1' ? lt2 : null
+    if (max === null || !(max > power * 1.001)) return null
+    return splitFromPower(max)
   })
+}
+
+/** The zone each interval's split lands in. */
+export function intervalZones(splitsSeconds: ReadonlyArray<number>, fit: FittedProfile): TrainingZone[] {
+  return splitsSeconds.map((split) => trainingZoneOf(powerFromSplit(split), fit))
+}
+
+/** Where a zone's pill sends the split: the set target for UT2, UT1 and AT,
+ *  the middle of TR by power, and 2K pace (the bottom of AN). */
+export function zonePillPower(zone: TrainingZone, fit: FittedProfile): number {
+  const f = trainingZoneFloors(fit)
+  if (zone === 'TR') return (f.TR + f.AN) / 2
+  if (zone === 'AN') return f.AN
+  return fit.bandWatts?.[zone] ?? bandPower(zone, fit.cpWatts)
 }
 
 const DECAY_COEFF = 0.16
@@ -461,4 +481,85 @@ export function paceZone(liveSplit: number, targetSplit: number, maxSplit: numbe
   if (liveSplit < maxSplit + near) return 'near'
   if (liveSplit <= targetSplit + PACE_TARGET_TOLERANCE) return 'on'
   return 'slow'
+}
+
+// ── Training zones for a whole workout ──────────────────────────────────────
+// The five rowing zones, by power. Edges sit on physiological lines:
+//   UT2 | UT1   LT1 (measured, or the 87%-of-LT2 guide)
+//   UT1 | AT    5% of LT2 power below LT2
+//   AT  | TR    5% of LT2 power above LT2
+//   TR  | AN    2K power, standing in for power at VO2max
+// AT straddles LT2 so a piece rowed right at LT2 is not on a zone edge; the
+// 5% half-width is a convention, not a measurement. 2K power is used for the
+// VO2max line because a 2K is rowed within a few percent of that power and
+// it is the one maximal effort every profile has.
+export const TRAINING_ZONES = ['UT2', 'UT1', 'AT', 'TR', 'AN'] as const
+export type TrainingZone = (typeof TRAINING_ZONES)[number]
+export const AT_ZONE_HALF_WIDTH = 0.05
+
+/** Lowest power of each zone above UT2, in watts. */
+export function trainingZoneFloors(fit: FittedProfile): Record<Exclude<TrainingZone, 'UT2'>, number> {
+  const lt2 = fit.bandWatts?.AT ?? fit.cpWatts
+  const lt1 = fit.lt1Watts ?? LT1_SHARE_OF_AT * lt2
+  const at = Math.max(lt1, (1 - AT_ZONE_HALF_WIDTH) * lt2)
+  const tr = (1 + AT_ZONE_HALF_WIDTH) * lt2
+  return { UT1: Math.min(lt1, at), AT: at, TR: tr, AN: Math.max(tr, fit.p2kWatts) }
+}
+
+export function trainingZoneOf(powerWatts: number, fit: FittedProfile): TrainingZone {
+  const f = trainingZoneFloors(fit)
+  // Slack worth 0.05 s per 500 m, so a piece whose displayed split is the
+  // edge (a predicted 2K at 2K pace, say) lands in the upper zone despite
+  // rounding. Power goes with the cube of speed, hence three times the split's share.
+  const p = powerWatts * (1 + (3 * 0.05) / splitFromPower(powerWatts))
+  return p >= f.AN ? 'AN' : p >= f.TR ? 'TR' : p >= f.AT ? 'AT' : p >= f.UT1 ? 'UT1' : 'UT2'
+}
+
+/** Work seconds a workout spends in each zone, from its predicted splits. */
+export function zoneWorkSeconds(
+  intervals: ReadonlyArray<{ work: { kind: 'distance'; meters: number } | { kind: 'duration'; seconds: number } }>,
+  splitsSeconds: ReadonlyArray<number>,
+  fit: FittedProfile,
+): Record<TrainingZone, number> {
+  const out: Record<TrainingZone, number> = { UT2: 0, UT1: 0, AT: 0, TR: 0, AN: 0 }
+  intervals.forEach((iv, i) => {
+    const split = splitsSeconds[i]
+    if (!(split > 0) || !isFinite(split)) return
+    const seconds = iv.work.kind === 'duration' ? iv.work.seconds : (iv.work.meters * split) / 500
+    out[trainingZoneOf(powerFromSplit(split), fit)] += seconds
+  })
+  return out
+}
+
+// ── Reserve as time to exhaustion ───────────────────────────────────────────
+// "Redline" is the share of W' (the reserve above critical power) that has
+// been used. Few rowers know what W' is, but everyone knows exhaustion, so the
+// same figure is shown as how long the rower could keep going at a given
+// split: reserve left, divided by how fast that split drains it.
+//   sustainable  the split is at or below critical power; nothing drains
+//   empty        no reserve left
+//   seconds      time until the reserve is gone at this split
+// The time is very sensitive close to critical power (one second per 500 m
+// can move it by a quarter), so it is shown rounded and with "about".
+export type TimeLeft =
+  | { kind: 'sustainable' }
+  | { kind: 'empty' }
+  | { kind: 'seconds'; seconds: number }
+
+export function timeLeftAtSplit(redlinePercent: number, splitSeconds: number, fit: FittedProfile): TimeLeft {
+  const drain = powerFromSplit(splitSeconds) - fit.cpWatts
+  if (!(drain > 0.005 * fit.cpWatts)) return { kind: 'sustainable' }
+  const left = (1 - redlinePercent / 100) * fit.wPrimeJoules
+  if (!(left > 0.005 * fit.wPrimeJoules)) return { kind: 'empty' }
+  return { kind: 'seconds', seconds: left / drain }
+}
+
+export function formatTimeLeft(t: TimeLeft): string {
+  if (t.kind === 'sustainable') return 'sustainable'
+  if (t.kind === 'empty') return 'nothing left'
+  const s = t.seconds
+  if (s < 90) return `about ${Math.max(5, Math.round(s / 5) * 5)} s left`
+  if (s < 600) return `about ${(Math.round(s / 30) / 2).toString()} min left`
+  if (s < 2 * 3600) return `about ${Math.round(s / 60)} min left`
+  return 'over 2 h left'
 }

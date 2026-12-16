@@ -2,6 +2,13 @@ import { forwardRef, useEffect, useRef, useState, type CSSProperties, type HTMLA
 import type { Workout, WorkoutPrediction, WorkoutInterval } from '../model/workouts'
 import { formatSplit, formatDuration } from '../lib/time'
 import { groupIntervals, type IntervalGroup } from '../model/cardGrouping'
+import { TRAINING_ZONES, intervalZones, zoneWorkSeconds, type FittedProfile, type TrainingZone } from '../model/pacing'
+
+interface RepLine {
+  text: string
+  /** Zone the group's predicted split lands in; absent on aggregate lines. */
+  zone?: TrainingZone
+}
 
 const MAX_REP_LINES = 4
 
@@ -21,27 +28,28 @@ function repLines(
   intervals: WorkoutInterval[],
   prediction: WorkoutPrediction,
   isOwned: boolean,
-): string[] {
+  zones: TrainingZone[] | null,
+): RepLine[] {
   const groups = groupIntervals(intervals)
   if (!isOwned) {
     // Saved tests are continuous; retain the existing aggregate-meters phrasing.
     const splitSeconds = prediction.avgSplitSeconds
-    const out: string[] = []
+    const out: RepLine[] = []
     for (const g of groups) {
       if (g.interval.work.kind === 'distance') {
         if (g.count === 1) continue
-        out.push(
-          `${g.count} × ${g.interval.work.meters}m in ${formatDuration((g.interval.work.meters * splitSeconds) / 500)}`,
-        )
+        out.push({
+          text: `${g.count} × ${g.interval.work.meters}m in ${formatDuration((g.interval.work.meters * splitSeconds) / 500)}`,
+        })
       } else {
-        out.push(
-          `${g.count} × ${formatDuration(g.interval.work.seconds)} ≈ ${((500 * g.interval.work.seconds) / splitSeconds).toFixed(0)}m`,
-        )
+        out.push({
+          text: `${g.count} × ${formatDuration(g.interval.work.seconds)} ≈ ${((500 * g.interval.work.seconds) / splitSeconds).toFixed(0)}m`,
+        })
       }
     }
     return out
   }
-  return groups.map((g) => formatOwnedGroup(g, prediction))
+  return groups.map((g) => ({ text: formatOwnedGroup(g, prediction), zone: zones?.[g.startIdx] }))
 }
 
 type DragHandleProps = HTMLAttributes<HTMLButtonElement>
@@ -49,6 +57,8 @@ type DragHandleProps = HTMLAttributes<HTMLButtonElement>
 export interface WorkoutCardProps {
   workout: Workout
   prediction: WorkoutPrediction | null
+  /** Needed to name the training zones; without it the card shows none. */
+  fit?: FittedProfile | null
   isOwned?: boolean
   onOpen?: () => void
   onShare?: () => void
@@ -64,6 +74,7 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
   {
     workout,
     prediction,
+    fit,
     isOwned,
     onOpen,
     onShare,
@@ -76,7 +87,16 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
   },
   ref,
 ) {
-  const lines = prediction ? repLines(workout.intervals, prediction, !!isOwned) : []
+  const zones = prediction && fit ? intervalZones(prediction.perIntervalSplitsSeconds, fit) : null
+  const lines = prediction ? repLines(workout.intervals, prediction, !!isOwned, zones) : []
+  // Work time in each training zone, easiest first, zones with no work left out.
+  const zoneTimes =
+    prediction && fit
+      ? (() => {
+          const secs = zoneWorkSeconds(workout.intervals, prediction.perIntervalSplitsSeconds, fit)
+          return TRAINING_ZONES.filter((z) => secs[z] >= 0.5).map((z) => ({ zone: z, seconds: secs[z] }))
+        })()
+      : []
   const visible = lines.slice(0, MAX_REP_LINES)
   const overflow = lines.length - visible.length
   const hasMenu = !!(onShare || onMoveTop || onMoveBottom)
@@ -140,21 +160,25 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
           <div className="card-meta">
             {formatDuration(prediction.totalWorkSeconds)} work · {prediction.totalMeters.toFixed(0)}m
           </div>
-          {prediction.peakRedlinePercent >= 1 && (() => {
-            const above75 = prediction.redlineZones
-              .slice(4)
-              .reduce((sum, z) => sum + z.workSeconds, 0)
-            return (
-              <div className="card-redline">
-                Redline peak {Math.max(0, prediction.peakRedlinePercent).toFixed(0)}%
-                {above75 >= 0.5 && ` · ${formatDuration(above75)} above 75%`}
-              </div>
-            )
-          })()}
+          {zoneTimes.length > 0 && (
+            <div className="card-zones">
+              {zoneTimes.map(({ zone, seconds }) => (
+                <span key={zone} className={`zone-chip zone-chip-${zone.toLowerCase()}`}>
+                  {zone}
+                  {zoneTimes.length > 1 && <span className="zone-chip-time"> {formatDuration(seconds)}</span>}
+                </span>
+              ))}
+            </div>
+          )}
           {visible.map((line, i) => {
             const isFade = overflow > 0 && i === visible.length - 1
             return (
-              <div key={i} className={`card-reps${isFade ? ' is-fade' : ''}`}>{line}</div>
+              <div key={i} className={`card-reps${isFade ? ' is-fade' : ''}`}>
+                {line.zone && zoneTimes.length > 1 && (
+                  <span className={`card-rep-zone zone-text-${line.zone.toLowerCase()}`}>{line.zone}</span>
+                )}
+                {line.text}
+              </div>
             )
           })}
           {overflow > 0 && <div className="card-reps card-more">+{overflow} more</div>}

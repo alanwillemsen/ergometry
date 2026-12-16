@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   DndContext,
   KeyboardSensor,
@@ -15,11 +15,23 @@ import {
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { bandMaxPower, powerFromSplit, splitFromPower, type FittedProfile } from '../model/pacing'
-import { pinFromPower, predictForFit } from '../model/wprime'
+import {
+  TRAINING_ZONES,
+  formatTimeLeft,
+  powerFromSplit,
+  splitFromPower,
+  timeLeftAtSplit,
+  trainingZoneOf,
+  zoneMaxSplits,
+  zonePillPower,
+  type FittedProfile,
+  type TrainingZone,
+} from '../model/pacing'
+import { intervalLimits, pinFromPower, predictForFit, type IntervalLimit } from '../model/wprime'
 import type { Band, Workout, WorkoutInterval, WorkoutPrediction } from '../model/workouts'
-import { BANDS, intervalRate, parseRate } from '../model/workouts'
+import { intervalRate, parseRate } from '../model/workouts'
 import { RedlineChart } from './RedlineChart'
+import { PaceBar } from './PaceBar'
 import { parseTime, formatSplit, formatDuration } from '../lib/time'
 
 export type RepKind = 'distance' | 'duration'
@@ -184,6 +196,17 @@ export function WorkoutBuilder({
   const [selectMode, setSelectMode] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
+  // Intervals are one-line rows until opened, so a long session is not a long
+  // scroll. While editing, opening one closes the others; when only viewing,
+  // any number can be open. A workout with a single interval is always open.
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set())
+  const toggleOpen = (id: string) =>
+    setOpenIds((prev) => {
+      if (prev.has(id)) { const s = new Set(prev); s.delete(id); return s }
+      if (!readOnly) return new Set([id])
+      return new Set(prev).add(id)
+    })
+
   const enterSelectMode = () => setSelectMode(true)
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()) }
   const toggleSelect = (id: string) =>
@@ -221,6 +244,25 @@ export function WorkoutBuilder({
     if (!workout || !fit) return null
     return predictForFit(workout, fit)
   }, [workout, fit])
+  // The most reserve this workout can use with Best effort unrestricted. Short
+  // sprints are limited by sprint speed, not by reserve, so a workout of them
+  // may never get near 100%; settings above this change nothing.
+  const reach = useMemo(() => {
+    if (!workout || !fit || !prediction) return 100
+    const full = maxRedline >= 100 ? prediction : predictForFit({ ...workout, maxRedline: undefined }, fit)
+    return Math.max(0, Math.min(100, full.peakRedlinePercent))
+  }, [workout, fit, prediction, maxRedline])
+  const maxSplits = useMemo(
+    () => (prediction && fit ? zoneMaxSplits(prediction.perIntervalSplitsSeconds, fit) : null),
+    [prediction, fit],
+  )
+  // Only the editor shows sliders, so only it needs their stops. One extra
+  // prediction per interval, so it trails the edit by a frame while dragging.
+  const settled = useDeferredValue(workout)
+  const limits = useMemo(
+    () => (settled && fit && !readOnly ? intervalLimits(settled, fit) : null),
+    [settled, fit, readOnly],
+  )
 
   const setInt = (i: number, patch: Partial<EditableInterval>) => {
     onChange({ intervals: intervals.map((s, idx) => (idx === i ? { ...s, ...patch } : s)) })
@@ -228,27 +270,10 @@ export function WorkoutBuilder({
   const replaceInt = (i: number, fn: (s: EditableInterval) => EditableInterval) => {
     onChange({ intervals: intervals.map((s, idx) => (idx === i ? fn(s) : s)) })
   }
-  // The four targets are mutually exclusive; setting one clears the rest.
-  const setRedlineTarget = (i: number, pct: number) =>
-    replaceInt(i, (s) => ({ ...clearTargets(s), redlineTarget: pct }))
+  // Targets are mutually exclusive; setting one clears the rest.
   // band === undefined is "Auto": no target, the solver picks the pace.
   const setBand = (i: number, band: Band | undefined) =>
     replaceInt(i, (s) => (band ? { ...clearTargets(s), band } : clearTargets(s)))
-  // Toggle the "Anaerobic" pill. Starts the slider where the interval already
-  // is, so switching it on doesn't move the pace until the user drags.
-  const setAnaerobic = (i: number, on: boolean) => {
-    if (!on) {
-      setBand(i, undefined)
-      return
-    }
-    const current = prediction?.perIntervalRedlinePercent[i]
-    let share = 50
-    if (current != null && maxRedline > 0) {
-      const s = Math.round((current / maxRedline) * 100)
-      if (s >= 1) share = Math.min(100, s)
-    }
-    setRedlineTarget(i, share)
-  }
   // Pin an interval to a typed split. The split is converted to a profile-
   // relative target on the spot; the absolute pace is never stored.
   const setSplit = (i: number, splitSeconds: number) => {
@@ -256,7 +281,8 @@ export function WorkoutBuilder({
     const pin = pinFromPower(workout.intervals[i], powerFromSplit(splitSeconds), fit)
     replaceInt(i, (s) => ({ ...clearTargets(s), ...pin }))
   }
-  // Auto and Anaerobic intervals are the only ones the workout max steers.
+  // Best effort intervals (and reserve settings saved by the old Anaerobic
+  // slider) are the only ones the workout max steers.
   const maxIsLive = intervals.some(
     (iv) => !iv.band && iv.cpPercent == null && iv.effortPercent == null,
   )
@@ -265,6 +291,7 @@ export function WorkoutBuilder({
       ? { ...intervals[intervals.length - 1], id: newIntervalId() }
       : emptyInterval()
     onChange({ intervals: [...intervals, template] })
+    if (template.id) setOpenIds(new Set([template.id]))
   }
   const duplicateInt = (i: number) => {
     const source = intervals[i]
@@ -318,36 +345,81 @@ export function WorkoutBuilder({
         </label>
       )}
 
-      {!readOnly ? (
-        <div className="redline-max">
-          <label className="field">
-            <span>
-              Max Redline: <code>{maxRedline.toFixed(0)}%</code>
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={maxRedline}
-              onChange={(e) => onChange({ maxRedline: Number(e.target.value) })}
-            />
-          </label>
-          <p className="hint">
-            Redline is how much of your above-threshold reserve is used: 0% is
-            untouched, 100% is the end of an all-out race.{' '}
-            {maxIsLive
-              ? 'Auto intervals are paced so the workout peaks at this level.'
-              : 'Every interval here has a fixed pace, so this only flags overshoot.'}
-          </p>
-        </div>
-      ) : (
-        maxRedline < 100 && (
-          <p className="hint redline-max-readonly">
-            Max Redline <code>{maxRedline.toFixed(0)}%</code>
-          </p>
+      {/* How hard Best effort goes. It steers nothing else, so it is only
+          shown when the workout has a Best effort interval. */}
+      {maxIsLive &&
+        (!readOnly ? (
+          (() => {
+            // The slider moves in steps of 5; its usable range ends at the
+            // first step at or above what the workout can reach.
+            const limited = reach < 99.5
+            const top = limited ? Math.min(100, Math.ceil(reach / 5) * 5) : 100
+            const shown = Math.min(maxRedline, top)
+            const effective = Math.min(maxRedline, reach)
+            return (
+              <div className="redline-max">
+                <label className="field">
+                  <span>
+                    Best effort uses up to <code>{effective.toFixed(0)}%</code> of W′
+                    <span className="redline-max-what">
+                      {' '}(the fixed amount of work you can do above your LT2 pace before you have to slow down)
+                    </span>
+                  </span>
+                  <span className="redline-max-track">
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={shown}
+                      onChange={(e) => onChange({ maxRedline: Math.min(top, Number(e.target.value)) })}
+                      aria-valuemax={top}
+                    />
+                    {limited && (
+                      <span
+                        className="redline-max-blocked"
+                        style={{ left: `calc(9px + (100% - 18px) * ${top / 100})` }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </span>
+                </label>
+                <p className="hint">
+                  {limited ? (
+                    <>
+                      <span className="redline-max-swatch" aria-hidden="true" /> Out of reach: the Best effort
+                      intervals here are too short to use more than {reach.toFixed(0)}%. Lower it for a
+                      session that is not all-out.
+                    </>
+                  ) : (
+                    '100% finishes with nothing left. Lower it for a hard session that is not all-out.'
+                  )}
+                </p>
+              </div>
+            )
+          })()
+        ) : (
+          maxRedline < 100 && (
+            <p className="hint redline-max-readonly">
+              Best effort uses up to <code>{maxRedline.toFixed(0)}%</code> of W′
+            </p>
+          )
+        ))}
+
+      {intervals.length > 1 && !selectMode && (() => {
+        const allOpen = sortableIds.every((id) => openIds.has(id))
+        return (
+          <div className="seg-expand-all">
+            <button
+              type="button"
+              className="select-btn"
+              onClick={() => setOpenIds(allOpen ? new Set() : new Set(sortableIds))}
+            >
+              {allOpen ? 'Collapse all' : 'Expand all'}
+            </button>
+          </div>
         )
-      )}
+      })()}
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
@@ -360,23 +432,22 @@ export function WorkoutBuilder({
                 iv={iv}
                 idx={i}
                 readOnly={readOnly}
+                open={intervals.length === 1 || (openIds.has(id) && !selectMode)}
+                collapsible={intervals.length > 1}
+                onToggleOpen={() => toggleOpen(id)}
                 canRemove={intervals.length > 1}
                 selectMode={selectMode}
                 isSelected={selected.has(id)}
                 onToggleSelect={() => toggleSelect(id)}
                 setInt={setInt}
                 setBand={setBand}
-                setRedlineTarget={setRedlineTarget}
-                setAnaerobic={setAnaerobic}
                 setSplit={setSplit}
-                maxRedline={maxRedline}
                 onDuplicate={() => duplicateInt(i)}
                 onRemove={() => removeInt(i)}
                 prediction={prediction}
-                maxSplit={(() => {
-                  const w = iv.band && fit ? bandMaxPower(iv.band, fit) : null
-                  return w === null ? null : splitFromPower(w)
-                })()}
+                limit={limits?.[i] ?? null}
+                fit={fit}
+                maxSplit={maxSplits?.[i] ?? null}
               />
             )
           })}
@@ -424,10 +495,10 @@ export function WorkoutBuilder({
             {formatDuration(prediction.totalWorkSeconds)} work ·{' '}
             {prediction.totalMeters.toFixed(0)}m
           </div>
-          <RedlineChart prediction={prediction} maxRedline={maxRedline} />
+          <RedlineChart workout={workout} prediction={prediction} fit={fit} maxRedline={maxRedline} />
         </div>
       )}
-      {!fit && <p className="error">Enter a 2K time in Profile to see predictions.</p>}
+      {!fit && <p className="error">Enter a 2K time in Profile to see target splits.</p>}
     </div>
   )
 }
@@ -437,19 +508,23 @@ interface SortableIntervalCardProps {
   iv: EditableInterval
   idx: number
   readOnly: boolean
+  open: boolean
+  // False when this is the only interval: nothing to gain from closing it.
+  collapsible: boolean
+  onToggleOpen: () => void
   canRemove: boolean
   selectMode: boolean
   isSelected: boolean
   onToggleSelect: () => void
   setInt: (i: number, patch: Partial<EditableInterval>) => void
   setBand: (i: number, band: Band | undefined) => void
-  setRedlineTarget: (i: number, pct: number) => void
-  setAnaerobic: (i: number, on: boolean) => void
   setSplit: (i: number, splitSeconds: number) => void
-  maxRedline: number
   onDuplicate: () => void
   onRemove: () => void
   prediction: WorkoutPrediction | null
+  // The hardest this interval can be rowed, if known.
+  limit: IntervalLimit | null
+  fit: FittedProfile | null
   // Fastest split still inside the zone for a UT2 / UT1 interval, else null.
   maxSplit: number | null
 }
@@ -459,19 +534,21 @@ function SortableIntervalCard({
   iv,
   idx: i,
   readOnly,
+  open,
+  collapsible,
+  onToggleOpen,
   canRemove,
   selectMode,
   isSelected,
   onToggleSelect,
   setInt,
   setBand,
-  setRedlineTarget,
-  setAnaerobic,
   setSplit,
-  maxRedline,
   onDuplicate,
   onRemove,
   prediction,
+  limit,
+  fit,
   maxSplit,
 }: SortableIntervalCardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -483,10 +560,141 @@ function SortableIntervalCard({
     transition,
     zIndex: isDragging ? 10 : undefined,
   }
+  // Opening one card closes another, which can move this one off screen:
+  // bring it back into view. Not on first render.
+  const nodeRef = useRef<HTMLDivElement | null>(null)
+  const wasOpen = useRef(open)
+  useEffect(() => {
+    if (open && !wasOpen.current) nodeRef.current?.scrollIntoView({ block: 'nearest' })
+    wasOpen.current = open
+  }, [open])
+  const setRefs = (el: HTMLDivElement | null) => {
+    nodeRef.current = el
+    setNodeRef(el)
+  }
+  const collapseButton = collapsible && !selectMode && (
+    <button
+      type="button"
+      className="icon-btn seg-collapse"
+      aria-label={`Collapse interval ${i + 1}`}
+      title="Collapse"
+      aria-expanded={true}
+      onClick={onToggleOpen}
+    >
+      ▴
+    </button>
+  )
+
+  // Duplicate and delete, shown on open and compact cards alike while editing.
+  const actionButtons = !readOnly && !selectMode && (
+    <>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Duplicate interval"
+        title="Duplicate interval"
+        onClick={(e) => { e.stopPropagation(); onDuplicate() }}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        className="icon-btn icon-btn-danger"
+        aria-label="Remove interval"
+        title="Remove interval"
+        onClick={(e) => { e.stopPropagation(); onRemove() }}
+        disabled={!canRemove}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6M14 11v6" />
+          <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
+        </svg>
+      </button>
+    </>
+  )
+
+  if (!open) {
+    const split = prediction?.perIntervalSplitsSeconds[i]
+    const hasSplit = split != null && isFinite(split) && split > 0
+    const zone = fit && hasSplit ? trainingZoneOf(powerFromSplit(split), fit) : (iv.band ?? null)
+    const work = iv.workKind === 'distance' ? `${iv.workValue}m` : iv.workValue
+    const restNum = parseTime(iv.restValue)
+    const rest = isFinite(restNum) && restNum > 0 ? ` · ${iv.restValue}r` : ''
+    const used = prediction?.perIntervalRedlinePercent[i]
+    const act = selectMode ? onToggleSelect : onToggleOpen
+    return (
+      <div
+        ref={setRefs}
+        style={style}
+        className={`builder-seg is-compact${isDragging ? ' is-dragging' : ''}${isSelected ? ' is-selected' : ''}`}
+      >
+        <div
+          className="seg-compact"
+          role="button"
+          tabIndex={0}
+          aria-expanded={selectMode ? undefined : false}
+          aria-label={selectMode ? `Select interval ${i + 1}` : `Open interval ${i + 1}`}
+          onClick={act}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act() }
+          }}
+        >
+          {selectMode && (
+            <input
+              type="checkbox"
+              className="seg-checkbox"
+              checked={isSelected}
+              onChange={onToggleSelect}
+              onClick={(e) => e.stopPropagation()}
+              aria-label={`Select interval ${i + 1}`}
+            />
+          )}
+          <span className="seg-index">{i + 1}</span>
+          {!readOnly && !selectMode && (
+            <button
+              type="button"
+              className="drag-handle"
+              aria-label="Reorder interval"
+              title="Drag to reorder"
+              onClick={(e) => e.stopPropagation()}
+              {...attributes}
+              {...listeners}
+            >
+              ⠿
+            </button>
+          )}
+          {zone && <span className={`seg-compact-zone zone-text-${zone.toLowerCase()}`}>{zone}</span>}
+          <span className="seg-compact-text">
+            {work}
+            {hasSplit && ` @ ${formatSplit(split)}`}
+            {rest && <> <span className="seg-compact-rest">{rest.trim()}</span></>}
+          </span>
+          {actionButtons && <span className="seg-actions">{actionButtons}</span>}
+          {!selectMode && <span className="seg-compact-chev" aria-hidden="true">▾</span>}
+        </div>
+        {used != null && (
+          <div
+            className="redline-bar seg-compact-bar"
+            title={`${Math.max(0, used).toFixed(0)}% of W′ used by the end of this interval`}
+          >
+            <div className="redline-bar-unused" style={{ left: `${Math.max(0, Math.min(100, used))}%` }} />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div
-      ref={setNodeRef}
+      ref={setRefs}
       style={style}
       className={`builder-seg${isDragging ? ' is-dragging' : ''}${isSelected ? ' is-selected' : ''}`}
     >
@@ -515,36 +723,17 @@ function SortableIntervalCard({
             </button>
           </div>
           <div className="seg-actions">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Duplicate interval"
-              title="Duplicate interval"
-              onClick={onDuplicate}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="9" y="9" width="13" height="13" rx="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn-danger"
-              aria-label="Remove interval"
-              title="Remove interval"
-              onClick={onRemove}
-              disabled={!canRemove}
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="3 6 5 6 21 6" />
-                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                <path d="M10 11v6M14 11v6" />
-                <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
-              </svg>
-            </button>
+            {actionButtons}
+            {collapseButton}
           </div>
+        </div>
+      )}
+      {readOnly && (
+        <div className="seg-toolbar">
+          <div className="seg-toolbar-left">
+            <span className="seg-index">{i + 1}</span>
+          </div>
+          <div className="seg-actions">{collapseButton}</div>
         </div>
       )}
       <div className="seg-row">
@@ -602,7 +791,7 @@ function SortableIntervalCard({
           value={iv.rateValue ?? ''}
           onChange={(e) => setInt(i, { rateValue: e.target.value })}
           placeholder="e.g. 20"
-          title="Stroke rate target, e.g. 20 or 18-20. Does not change the predicted split."
+          title="Stroke rate target, e.g. 20 or 18-20. Does not change the target split."
           aria-label={`Stroke rate for interval ${i + 1}`}
           disabled={readOnly}
         />
@@ -615,73 +804,53 @@ function SortableIntervalCard({
         />
       </label>
       {(() => {
-        const splitActive = !iv.band && (iv.cpPercent != null || iv.effortPercent != null)
-        const anaerobicActive = !iv.band && !splitActive && typeof iv.redlineTarget === 'number'
-        const autoActive = !iv.band && !splitActive && !anaerobicActive
+        // "Best effort" is the absence of any target: the app works out the
+        // fastest splits the whole workout allows. Every other state is a
+        // pace, and the zone pill that lights up is the zone the split lands
+        // in, however it was set (pill, dragged or typed).
+        const bestActive =
+          !iv.band && iv.cpPercent == null && iv.effortPercent == null && typeof iv.redlineTarget !== 'number'
         const predictedSplit = prediction?.perIntervalSplitsSeconds[i]
+        const landed: TrainingZone | null =
+          fit && predictedSplit != null ? trainingZoneOf(powerFromSplit(predictedSplit), fit) : (iv.band ?? null)
+        const pick = (z: TrainingZone) => {
+          if (z === 'UT2' || z === 'UT1' || z === 'AT') setBand(i, z)
+          else if (fit) setSplit(i, splitFromPower(zonePillPower(z, fit)))
+        }
         return (
           <div className="seg-bands" role="group" aria-label="Pace target">
             <span className="seg-bands-label">Target</span>
-            {BANDS.map((b) => {
-              const active = iv.band === b
+            {TRAINING_ZONES.map((z) => {
+              const here = landed === z
               return (
                 <button
-                  key={b}
+                  key={z}
                   type="button"
-                  className={`band-pill${active ? ' is-active' : ''}`}
-                  onClick={() => setBand(i, iv.band === b ? undefined : b)}
-                  title={bandDescription(b)}
-                  disabled={readOnly}
+                  className={`band-pill zone-pill-${z.toLowerCase()}${
+                    here ? (bestActive ? ' is-landed' : ' is-active') : ''
+                  }`}
+                  onClick={() => pick(z)}
+                  title={zoneDescription(z)}
+                  disabled={readOnly || (!fit && (z === 'TR' || z === 'AN'))}
+                  aria-pressed={here && !bestActive}
                 >
-                  {b}
+                  {z}
                 </button>
               )
             })}
             <button
               type="button"
-              className={`band-pill${anaerobicActive ? ' is-active' : ''}`}
-              onClick={() => setAnaerobic(i, !anaerobicActive)}
-              title="Anaerobic — set how far toward the workout's max Redline this interval takes you"
-              disabled={readOnly}
-            >
-              Anaerobic
-            </button>
-            <button
-              type="button"
-              className={`band-pill${splitActive ? ' is-active' : ''}`}
-              onClick={() => {
-                if (splitActive) setBand(i, undefined)
-                else if (predictedSplit != null) setSplit(i, predictedSplit)
-              }}
-              title="Split — hold the pace you type. Saved relative to your profile, so it rescales for other rowers."
-              disabled={readOnly || (!splitActive && predictedSplit == null)}
-            >
-              Split
-            </button>
-            <button
-              type="button"
-              className={`band-pill${autoActive ? ' is-active' : ''}`}
+              className={`band-pill${bestActive ? ' is-active' : ''}`}
               onClick={() => setBand(i, undefined)}
-              title="Auto — the app picks the pace so the workout peaks at its max Redline"
+              title="Best effort: the app works out the fastest splits this whole workout allows, up to its max. The zone it lands in is outlined."
               disabled={readOnly}
+              aria-pressed={bestActive}
             >
-              Auto
+              Best effort
             </button>
           </div>
         )
       })()}
-      {!readOnly &&
-        !iv.band &&
-        iv.cpPercent == null &&
-        iv.effortPercent == null &&
-        typeof iv.redlineTarget === 'number' && (
-          <RedlineSlider
-            share={iv.redlineTarget}
-            maxRedline={maxRedline}
-            actualRedline={prediction?.perIntervalRedlinePercent[i]}
-            onChange={(v) => setRedlineTarget(i, v)}
-          />
-        )}
       {prediction && prediction.perIntervalSplitsSeconds[i] != null && (() => {
         const split = prediction.perIntervalSplitsSeconds[i]
         const workVal = parseValue(iv.workKind, iv.workValue)
@@ -694,13 +863,8 @@ function SortableIntervalCard({
         // Long enough for cardiac drift to matter (20 minutes of work).
         const longPiece =
           (iv.workKind === 'distance' ? (workVal * split) / 500 : workVal) >= 20 * 60
-        const targetSuffix = iv.band
-          ? ` @ ${iv.band}`
-          : iv.cpPercent != null
-            ? ` @ ${iv.cpPercent.toFixed(0)}% of CP`
-            : iv.effortPercent != null
-              ? ` @ ${iv.effortPercent.toFixed(0)}% effort`
-              : ''
+        // The zone the split lands in, however the split was set.
+        const targetSuffix = fit ? ` @ ${trainingZoneOf(powerFromSplit(split), fit)}` : iv.band ? ` @ ${iv.band}` : ''
         const rateParsed = intervalRate({ rate: parseRate(iv.rateValue) ?? undefined, notes: iv.notes })
         const rateLabel = rateParsed
           ? rateParsed.min === rateParsed.max
@@ -754,8 +918,19 @@ function SortableIntervalCard({
                 )}
                 {' '}· {repDetail}{rateLabel}
               </div>
-              {redline != null && <RedlineIndicator pct={redline} maxRedline={maxRedline} />}
             </div>
+            {fit && (
+              <PaceBar
+                split={split}
+                fit={fit}
+                fastestSplit={limit?.fastestSplit}
+                onChange={readOnly ? undefined : (v) => setSplit(i, v)}
+              />
+            )}
+            {redline != null && (
+              <RedlineIndicator pct={redline} split={split} fit={fit} />
+            )}
+
             {maxSplit !== null && longPiece && (
               <div className="seg-per-stroke">
                 Effort rises during long rows even at a steady split. If it gets harder to
@@ -817,80 +992,73 @@ function SplitInput({
 
 // Redline at the end of an interval: 0% = reserve untouched, 100% = empty.
 // Turns red when it passes the workout max (or 100%, which is unachievable).
-function RedlineIndicator({ pct, maxRedline }: { pct: number; maxRedline: number }) {
+// Reserve at the end of an interval: a thin, read-only bar on its own row.
+// It is derived from the split and cannot be dragged: letting both bars be
+// set made the editor harder to follow than it was worth. Scale (Fresh on the left, exhaustion on the right)
+// and same gradient, with the share of W' used as the caption. How long the
+// split could still be held is in the tooltip only: shown on the card, "80 s
+// left" was too easily read as time left in the workout.
+function RedlineIndicator({
+  pct,
+  split,
+  fit,
+}: {
+  pct: number
+  split: number
+  fit: FittedProfile | null
+}) {
   const shown = Math.max(0, pct)
-  const over = shown > maxRedline + 0.5
-  const title = over
-    ? shown > 100.5
-      ? `Redline ${shown.toFixed(0)}% at end of interval — past empty, not achievable`
-      : `Redline ${shown.toFixed(0)}% at end of interval — above the workout max of ${maxRedline.toFixed(0)}%`
-    : `Redline ${shown.toFixed(0)}% at end of interval`
+  // Only a split that cannot be held is flagged. Going past the Best effort
+  // setting with a pace the rower chose is their decision, not an error.
+  const impossible = shown > 100.5
+  const over = impossible
+  const left = fit ? timeLeftAtSplit(shown, split, fit) : null
+  const hold =
+    !left || impossible
+      ? ''
+      : left.kind === 'sustainable'
+        ? ' This split is at or below LT2, so it does not drain the reserve.'
+        : left.kind === 'empty'
+          ? ' Nothing is left: this split could not be held any longer.'
+          : ` From here this split could be held for ${formatTimeLeft(left).replace(' left', ' more')}.`
+  const title = impossible
+    ? `${shown.toFixed(0)}% of W′ used at the end of this interval: past exhaustion, not achievable.`
+    : `${shown.toFixed(0)}% of W′ (your reserve above LT2) is used at the end of this interval. ` +
+      'The bar runs from fresh to exhaustion.' +
+      hold
   return (
     <div className={`redline-indicator${over ? ' is-over' : ''}`} title={title} aria-label={title}>
-      <span className="redline-caption">{over ? '⚠ ' : ''}Redline</span>
+      <div className="bar-caption">
+        <span>Reserve used</span>
+        <span className="bar-caption-hint">W′ used by the end of this interval</span>
+      </div>
       <div className="redline-bar">
-        <div className="redline-fill" style={{ width: `${Math.min(100, shown)}%` }} />
-        <div className="redline-text">{shown.toFixed(0)}%</div>
+        <div className="redline-bar-unused" style={{ left: `${Math.min(100, shown)}%` }} />
+      </div>
+      <div className="redline-ends" aria-hidden="true">
+        <span>Fresh</span>
+        <span className="redline-caption">
+          {over ? '⚠ ' : ''}
+          {impossible ? 'not achievable' : `${shown.toFixed(0)}% of W′ used`}
+        </span>
+        <span>Exhaustion</span>
       </div>
     </div>
   )
 }
 
-function bandDescription(b: Band): string {
-  switch (b) {
+function zoneDescription(z: TrainingZone): string {
+  switch (z) {
     case 'UT2':
-      return 'Utilisation 2 — deep aerobic. Anchor is set under Training zones on the Profile tab.'
+      return 'UT2: below LT1. Sets the UT2 target from Training zones on the Profile tab.'
     case 'UT1':
-      return 'Utilisation 1 — top aerobic. Anchor is set under Training zones on the Profile tab.'
+      return 'UT1: between LT1 and LT2. Sets the UT1 target from Training zones on the Profile tab.'
     case 'AT':
-      return 'Threshold. At your threshold power by default, where Redline neither rises nor falls.'
+      return 'AT: at LT2, where the reserve neither drains nor refills.'
+    case 'TR':
+      return 'TR: above LT2, up to 2K pace. Sets the middle of the zone; drag the pace bar to adjust.'
+    case 'AN':
+      return 'AN: 2K pace and faster. Sets 2K pace; drag the pace bar or type a split to go faster.'
   }
 }
 
-// Slider for the "Anaerobic" pill. The value is the Redline to reach by the
-// end of this interval, as a share of the workout max: 0 = finish with the
-// reserve full again, 100 = this interval takes you to the max.
-function RedlineSlider({
-  share,
-  maxRedline,
-  actualRedline,
-  onChange,
-}: {
-  share: number
-  maxRedline: number
-  actualRedline: number | undefined
-  onChange: (share: number) => void
-}) {
-  const wanted = (Math.max(0, Math.min(100, share)) / 100) * maxRedline
-  return (
-    <div className="anaerobic-slider">
-      <input
-        type="range"
-        min={0}
-        max={100}
-        step={1}
-        value={share}
-        onChange={(e) => onChange(Number(e.target.value))}
-        aria-label="Redline at the end of this interval, as a percent of the workout max"
-      />
-      <div className="anaerobic-slider-ticks" aria-hidden="true">
-        {Array.from({ length: 11 }).map((_, k) => (
-          <span key={k} />
-        ))}
-      </div>
-      <div className="anaerobic-slider-ends">
-        <span>0</span>
-        <span>
-          {share.toFixed(0)}% of max → Redline {wanted.toFixed(0)}%
-        </span>
-        <span>Max</span>
-      </div>
-      {actualRedline != null && Math.abs(wanted - actualRedline) > 1 && (
-        <p className="lock-panel-warning">
-          ⚠ can’t be reached from where the earlier intervals leave you — this
-          interval will end at Redline {Math.round(Math.max(0, actualRedline))}%.
-        </p>
-      )}
-    </div>
-  )
-}

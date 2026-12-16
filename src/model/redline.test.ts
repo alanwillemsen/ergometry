@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { fitProfile, powerFromSplit, splitFromPower } from './pacing'
-import { pinFromPower, predictForFit } from './wprime'
+import { intervalLimits, pinFromPower, predictForFit } from './wprime'
 import type { Workout, WorkoutInterval } from './workouts'
 
 const fitA = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
@@ -148,5 +148,85 @@ describe('coach zones', () => {
     const bad = { ut2Pct: 75, ut1Pct: 90, lt2Watts: fitA.p2kWatts * 1.1 }
     expect(lactateError(bad, fitA.p2kWatts)).not.toBeNull()
     expect(resolveZones(fitA, bad).atSource).toBe('model')
+  })
+})
+
+describe('reserve at the start of each interval', () => {
+  it('is zero for the first interval and the post-rest level after that', () => {
+    const p = predictForFit(wk(Array.from({ length: 3 }, () => dur(240, 120))), fitA)
+    const start = p.perIntervalStartRedlinePercent
+    const end = p.perIntervalRedlinePercent
+    expect(start[0]).toBe(0)
+    // The rest refills some, never all, of what the interval before spent.
+    expect(start[1]).toBeGreaterThan(0)
+    expect(start[1]).toBeLessThan(end[0])
+    expect(start[2]).toBeLessThan(end[1])
+  })
+
+  it('equals the previous end when there is no rest', () => {
+    const p = predictForFit(wk([dur(240, 0), dur(240, 0)]), fitA)
+    expect(p.perIntervalStartRedlinePercent[1]).toBeCloseTo(p.perIntervalRedlinePercent[0], 6)
+  })
+})
+
+describe('a lock below the starting level', () => {
+  it('holds the starting level at critical power instead of recovering', () => {
+    const hard: WorkoutInterval = { ...dur(600, 120), lockedWbalPercent: 40 }
+    // Asks to end with 70% of the reserve left, though it starts with less.
+    const low: WorkoutInterval = { ...dur(300, 0), lockedWbalPercent: 70 }
+    const p = predictForFit(wk([hard, low]), fitA)
+    const start = p.perIntervalStartRedlinePercent[1]
+    expect(start).toBeGreaterThan(30)
+    expect(p.perIntervalRedlinePercent[1]).toBeCloseTo(start, 0)
+    expect(powerFromSplit(p.perIntervalSplitsSeconds[1])).toBeCloseTo(fitA.cpWatts, -1)
+  })
+
+  it('leaves a reachable lock alone', () => {
+    const a: WorkoutInterval = { ...dur(600, 120), lockedWbalPercent: 40 }
+    const b: WorkoutInterval = { ...dur(300, 0), lockedWbalPercent: 20 }
+    const p = predictForFit(wk([a, b]), fitA)
+    expect(p.perIntervalRedlinePercent[1]).toBeCloseTo(80, 0)
+  })
+})
+
+describe('how much reserve an Anaerobic interval can use', () => {
+  it('a long interval can use it all; a 20-second one cannot', () => {
+    const long: WorkoutInterval = { ...dur(600, 120), lockedWbalPercent: 50 }
+    const short: WorkoutInterval = { ...dur(20, 0), lockedWbalPercent: 50 }
+    expect(intervalLimits(wk([long]), fitA)[0].maxRedline).toBeCloseTo(100, 0)
+    const c = intervalLimits(wk([short]), fitA)[0].maxRedline
+    expect(c).toBeGreaterThan(1)
+    expect(c).toBeLessThan(60)
+    // Asking for more than the ceiling ends at the ceiling.
+    const p = predictForFit(wk([{ ...short, lockedWbalPercent: 0 }]), fitA)
+    expect(p.perIntervalRedlinePercent[0]).toBeCloseTo(c, 6)
+  })
+
+  it('covers every interval, respects the workout max, and gives the fastest split', () => {
+    const w = wk([{ ...dur(600, 60), band: 'UT2' }, { ...dur(600, 0), lockedWbalPercent: 50 }], 70)
+    const c = intervalLimits(w, fitA)
+    expect(c).toHaveLength(2)
+    expect(c[1].maxRedline).toBeLessThanOrEqual(70)
+    // The fastest split for the UT2 interval is far faster than its target.
+    expect(c[0].fastestSplit).toBeLessThan(predictForFit(w, fitA).perIntervalSplitsSeconds[0] - 10)
+    // A 20-second piece can be rowed faster than a 10-minute one.
+    const short = intervalLimits(wk([dur(20, 0)]), fitA)[0].fastestSplit
+    const long = intervalLimits(wk([dur(600, 0)]), fitA)[0].fastestSplit
+    expect(short).toBeLessThan(long - 10)
+  })
+})
+
+describe('a lock set higher than a short interval can reach', () => {
+  it('does not mislead the pacing of the interval after it', () => {
+    // 1 minute asked to use everything (it cannot), then 10 minutes asked to
+    // end below where it starts, which should hold at critical power.
+    const short: WorkoutInterval = { ...dur(60, 120), lockedWbalPercent: 0 }
+    const hold: WorkoutInterval = { ...dur(600, 120), lockedWbalPercent: 80 }
+    const p = predictForFit(wk([short, hold, dur(600, 0)]), fitA)
+    expect(p.perIntervalRedlinePercent[0]).toBeLessThan(70)
+    expect(p.perIntervalRedlinePercent[1]).toBeCloseTo(p.perIntervalStartRedlinePercent[1], 0)
+    expect(powerFromSplit(p.perIntervalSplitsSeconds[1])).toBeCloseTo(fitA.cpWatts, -1)
+    // The 10-minute interval can still use the whole reserve.
+    expect(intervalLimits(wk([short, hold, dur(600, 0)]), fitA)[1].maxRedline).toBeGreaterThan(99)
   })
 })

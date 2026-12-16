@@ -127,6 +127,9 @@ export interface WorkoutPrediction {
   // Redline (100 − W'bal %) at the end of each interval's work phase. Not
   // clamped: above 100 means the typed pace is not physically achievable.
   perIntervalRedlinePercent: number[]
+  // Redline at the start of each interval's work phase: 0 for the first,
+  // then what the previous interval's rest leaves.
+  perIntervalStartRedlinePercent: number[]
   // Highest Redline reached anywhere in the session.
   peakRedlinePercent: number
   // Parallel to REDLINE_ZONE_LABELS.
