@@ -495,7 +495,7 @@ export function WorkoutBuilder({
             {formatDuration(prediction.totalWorkSeconds)} work ·{' '}
             {prediction.totalMeters.toFixed(0)}m
           </div>
-          <RedlineChart workout={workout} prediction={prediction} fit={fit} maxRedline={maxRedline} />
+          <RedlineChart workout={workout} prediction={prediction} fit={fit} />
         </div>
       )}
       {!fit && <p className="error">Enter a 2K time in Profile to see target splits.</p>}

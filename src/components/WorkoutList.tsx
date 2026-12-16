@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import {
   DndContext,
   KeyboardSensor,
@@ -17,7 +17,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import type { FittedProfile } from '../model/pacing'
 import { predictForFit } from '../model/wprime'
-import { PRESET_GROUPS } from '../model/presets'
+import { WORKOUT_CATEGORIES, workoutCategory, type WorkoutCategory } from '../model/category'
 import { WorkoutCard, type WorkoutCardProps } from './WorkoutCard'
 import { buildWorkoutFromIntervals, type EditableInterval } from './WorkoutBuilder'
 import { readWorkoutIntervals, type SavedWorkout } from '../lib/storage'
@@ -28,7 +28,6 @@ export function WorkoutList({
   shareStatuses,
   onAddWorkout,
   onOpenSavedWorkout,
-  onOpenPreset,
   onShareWorkout,
   onReorderWorkouts,
   onMoveWorkoutToEdge,
@@ -38,25 +37,10 @@ export function WorkoutList({
   shareStatuses: Record<string, 'copied' | 'error'>
   onAddWorkout: () => void
   onOpenSavedWorkout: (id: string) => void
-  onOpenPreset: (id: string) => void
   onShareWorkout: (id: string) => void
   onReorderWorkouts: (activeId: string, overId: string) => void
   onMoveWorkoutToEdge: (id: string, edge: 'top' | 'bottom') => void
 }) {
-  const presetPredictions = useMemo(() => {
-    if (!fit) return new Map()
-    const map = new Map()
-    for (const group of PRESET_GROUPS) {
-      for (const w of group.workouts) {
-        map.set(
-          w.id,
-          predictForFit(w, fit),
-        )
-      }
-    }
-    return map
-  }, [fit])
-
   const savedPredictions = useMemo(() => {
     const map = new Map()
     for (const sw of savedWorkouts) {
@@ -67,6 +51,24 @@ export function WorkoutList({
     }
     return map
   }, [savedWorkouts, fit])
+
+  // Each workout is filed under one zone (or Test) for the filter chips.
+  const categories = useMemo(() => {
+    const map = new Map<string, WorkoutCategory>()
+    if (!fit) return map
+    for (const sw of savedWorkouts) {
+      const p = savedPredictions.get(sw.id)
+      if (!p) continue
+      const w = buildWorkoutFromIntervals(sw.name, readWorkoutIntervals(sw) as EditableInterval[], sw.maxRedline)
+      if (w) map.set(sw.id, workoutCategory(w, p.perIntervalSplitsSeconds, fit))
+    }
+    return map
+  }, [savedWorkouts, savedPredictions, fit])
+  const present = WORKOUT_CATEGORIES.filter((c) => [...categories.values()].includes(c))
+  const [filter, setFilter] = useState<WorkoutCategory | null>(null)
+  // A filter whose last workout was deleted or re-filed falls back to All.
+  const active = filter && present.includes(filter) ? filter : null
+  const shown = active ? savedWorkouts.filter((sw) => categories.get(sw.id) === active) : savedWorkouts
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -87,13 +89,39 @@ export function WorkoutList({
           + Add workout
         </button>
       </div>
-      {savedWorkouts.length > 0 && (
+      {present.length > 1 && (
+        <div className="zone-filter" role="group" aria-label="Show workouts by zone">
+          <button
+            type="button"
+            className={`band-pill${active === null ? ' is-active' : ''}`}
+            aria-pressed={active === null}
+            onClick={() => setFilter(null)}
+          >
+            All
+          </button>
+          {present.map((c) => (
+            <button
+              key={c}
+              type="button"
+              className={`band-pill${c === 'Test' ? '' : ` zone-pill-${c.toLowerCase()}`}${active === c ? ' is-active' : ''}`}
+              aria-pressed={active === c}
+              onClick={() => setFilter(active === c ? null : c)}
+            >
+              {c}
+            </button>
+          ))}
+        </div>
+      )}
+      {savedWorkouts.length === 0 && (
+        <p className="hint">No workouts yet. Tap + Add workout to build one.</p>
+      )}
+      {shown.length > 0 && (
         <section className="preset-group">
-          <h3 className="group-label">Yours</h3>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-            <SortableContext items={savedWorkouts.map((sw) => sw.id)} strategy={verticalListSortingStrategy}>
+            <SortableContext items={shown.map((sw) => sw.id)} strategy={verticalListSortingStrategy}>
               <div className="card-grid">
-                {savedWorkouts.map((sw, idx) => {
+                {shown.map((sw) => {
+                  const idx = savedWorkouts.indexOf(sw)
                   const intervals = readWorkoutIntervals(sw) as EditableInterval[]
                   const w = buildWorkoutFromIntervals(sw.name, intervals, sw.maxRedline)
                   return (
@@ -118,22 +146,6 @@ export function WorkoutList({
         </section>
       )}
 
-      {PRESET_GROUPS.map((group) => (
-        <section key={group.label} className="preset-group">
-          <h3 className="group-label">{group.label}</h3>
-          <div className="card-grid">
-            {group.workouts.map((w) => (
-              <WorkoutCard
-                key={w.id}
-                workout={w}
-                prediction={presetPredictions.get(w.id) ?? null}
-                fit={fit}
-                onOpen={() => onOpenPreset(w.id)}
-              />
-            ))}
-          </div>
-        </section>
-      ))}
     </div>
   )
 }

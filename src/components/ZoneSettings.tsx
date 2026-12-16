@@ -38,8 +38,10 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
   const pctError = zoneConfigError(config)
   const lacError = lactateError(config, fit.p2kWatts)
   const split = (watts: number) => formatSplit(splitFromPower(watts))
-  const isDefault =
+  const pctDefault =
     zones.ut2Pct === DEFAULT_ZONE_CONFIG.ut2Pct && zones.ut1Pct === DEFAULT_ZONE_CONFIG.ut1Pct
+  const hasLactate = zones.lt1Split !== '' || zones.lt2Split !== ''
+  const isDefault = pctDefault && !hasLactate
 
   const ratio = fit.cpWatts / fit.p2kWatts
   const atRange =
@@ -140,15 +142,6 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
       {ut2AboveBoundary && (
         <p className="hint">UT2 is above {boundaryName}, so it will train like UT1.</p>
       )}
-      {!isDefault && !pctError && (
-        <button
-          type="button"
-          className="link-button"
-          onClick={() => onChange({ ...zones, ...DEFAULT_ZONE_CONFIG })}
-        >
-          Reset to 75% and 90%
-        </button>
-      )}
 
       <details className="zone-lactate" open={zones.lt1Split !== '' || zones.lt2Split !== ''}>
         <summary>I have a lactate test</summary>
@@ -186,6 +179,17 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
           </p>
         )}
       </details>
+      {!isDefault && (
+        <button
+          type="button"
+          className="view-secondary-btn zone-reset"
+          onClick={() => onChange({ ...zones, ...DEFAULT_ZONE_CONFIG, lt1Split: '', lt2Split: '' })}
+        >
+          {hasLactate
+            ? 'Reset zones to defaults (75% and 90%, no lactate test)'
+            : 'Reset zones to defaults (75% and 90% of LT2 power)'}
+        </button>
+      )}
 
       <p className="hint">
         The LT1 guide comes from 76 world-championship finalists (Nevill, Allen &amp;

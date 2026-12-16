@@ -13,6 +13,9 @@ export interface PersistedState {
   customPeakPowerInput?: string
   sixKInput: string
   savedWorkouts: SavedWorkout[]
+  // True once this browser has been given the starter workouts (or already
+  // had its own), so they are never added a second time.
+  starterSeeded?: boolean
   // Zone settings: UT2/UT1 as % of threshold, plus optional lactate-test
   // splits as typed. Absent = defaults.
   zones?: { ut2Pct?: number; ut1Pct?: number; lt1Split?: string; lt2Split?: string }

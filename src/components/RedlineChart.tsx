@@ -17,12 +17,10 @@ export function RedlineChart({
   workout,
   prediction,
   fit,
-  maxRedline,
 }: {
   workout: Workout
   prediction: WorkoutPrediction
   fit: FittedProfile
-  maxRedline: number
 }) {
   const seconds = zoneWorkSeconds(workout.intervals, prediction.perIntervalSplitsSeconds, fit)
   const floors = trainingZoneFloors(fit)
@@ -83,9 +81,6 @@ export function RedlineChart({
         </div>
         <div className="reserve-bar-track">
           <div className="reserve-bar-unused" style={{ left: `${Math.min(100, peak)}%` }} />
-          {maxRedline < 99.5 && (
-            <span className="reserve-bar-max" style={{ left: `${maxRedline}%` }} title="Best effort is set to stop here" />
-          )}
         </div>
         <div className="reserve-bar-text">{reserveText}</div>
       </div>

@@ -20,7 +20,9 @@ import { NAMED_TIERS, type NamedTier, type RosterRower } from './model/roster'
 import { usePM5 } from './lib/pm5State'
 import { useConcept2 } from './lib/concept2State'
 import { Concept2Link } from './components/Concept2Link'
-import { ALL_PRESETS } from './model/presets'
+import { STARTER_ID_PREFIX, STARTER_WORKOUTS } from './model/starters'
+import { TestPredictions } from './components/TestPredictions'
+import { Glossary } from './components/Glossary'
 import {
   loadState,
   saveState,
@@ -42,7 +44,6 @@ type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
   | { kind: 'edit'; id: string }
   | { kind: 'view-saved'; id: string }
-  | { kind: 'view-preset'; presetId: string }
   | null
 
 function routeFromPath(pathname: string): Route | null {
@@ -108,7 +109,9 @@ function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
     (stored.customPeakPowerInput !== undefined &&
       stored.customPeakPowerInput !== DEFAULTS.customPeakPowerInput) ||
     (stored.sixKInput !== undefined && stored.sixKInput !== DEFAULTS.sixKInput) ||
-    (Array.isArray(stored.savedWorkouts) && stored.savedWorkouts.length > 0) ||
+    // The starter workouts are put there for everyone; only the user's own count.
+    (Array.isArray(stored.savedWorkouts) &&
+      stored.savedWorkouts.some((w) => !String(w?.id).startsWith(STARTER_ID_PREFIX))) ||
     (Array.isArray(stored.roster) && stored.roster.length > 0)
   return !customized
 }
@@ -167,6 +170,17 @@ function initialState() {
         ...(typeof sw.maxRedline === 'number' ? { maxRedline: sw.maxRedline } : {}),
       }))
     : DEFAULTS.savedWorkouts
+  // A browser that has never had workouts gets the starter set, once. After
+  // that the list is the user's: deleting them all does not bring them back.
+  const hasStored = Array.isArray(stored?.savedWorkouts) && stored!.savedWorkouts!.length > 0
+  const starters: SavedWorkout[] =
+    stored?.starterSeeded !== true && !hasStored
+      ? STARTER_WORKOUTS.map((w) => ({
+          id: w.id,
+          name: w.name,
+          intervals: workoutToEditableIntervals(w),
+        }))
+      : []
   return {
     twoKInput: (src?.twoKInput as string) ?? DEFAULTS.twoKInput,
     tier: (src?.tier as Tier) ?? DEFAULTS.tier,
@@ -175,7 +189,7 @@ function initialState() {
     customPeakPowerInput:
       (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
-    savedWorkouts,
+    savedWorkouts: [...savedWorkouts, ...starters],
     roster,
     zones,
     rosterDefaultTier,
@@ -256,6 +270,10 @@ function App() {
   // changes (e.g. view-saved → edit) reuse the same entry. Closing the view
   // pops the entry so the URL/history match the visible state, and a
   // hardware back-button (popstate) closes the view without double-popping.
+  const leaveGuardRef = useRef<(() => boolean) | null>(null)
+  const registerLeaveGuard = useCallback((guard: (() => boolean) | null) => {
+    leaveGuardRef.current = guard
+  }, [])
   const setView = useCallback((next: ViewState) => {
     const wasOpen = viewKeyRef.current !== null
     if (next !== null && !wasOpen) {
@@ -285,6 +303,14 @@ function App() {
       setRouteState(r)
       if (popGuardRef.current) return
       if (!e.state?.viewKey) {
+        // Back was pressed with unsaved edits: put the view's history entry
+        // back and let the view ask what to do.
+        if (viewKeyRef.current !== null && leaveGuardRef.current?.()) {
+          history.pushState({ viewKey: viewKeyRef.current }, '')
+          popGuardRef.current = true
+          requestAnimationFrame(() => { popGuardRef.current = false })
+          return
+        }
         viewKeyRef.current = null
         setViewRaw(null)
       }
@@ -344,6 +370,7 @@ function App() {
       customPeakPowerInput,
       sixKInput,
       savedWorkouts,
+      starterSeeded: true,
       zones,
       roster,
       rosterDefaultTier,
@@ -470,10 +497,6 @@ function App() {
     setView({ kind: 'view-saved', id })
   }
 
-  const handleOpenPreset = (id: string) => {
-    setView({ kind: 'view-preset', presetId: id })
-  }
-
   const handleDeleteWorkout = (id: string) => {
     setSavedWorkouts((prev) => prev.filter((w) => w.id !== id))
     setView(null)
@@ -549,29 +572,7 @@ function App() {
           onDelete={() => handleDeleteWorkout(id)}
           onEdit={() => setView({ kind: 'edit', id })}
           onClose={() => setView(null)}
-        />
-      )
-    }
-    if (view.kind === 'view-preset') {
-      const preset = ALL_PRESETS.find((p) => p.id === view.presetId)
-      if (!preset) return null
-      return (
-        <WorkoutView
-          key={`preset-${view.presetId}`}
-          mode="view-preset"
-          fit={fit}
-          pm5={pm5}
-          concept2={concept2}
-          initialName={preset.name}
-          initialIntervals={workoutToEditableIntervals(preset)}
-          onClose={() => setView(null)}
-          onCopy={() =>
-            setView({
-              kind: 'create',
-              name: `Copy of ${preset.name}`,
-              intervals: workoutToEditableIntervals(preset),
-            })
-          }
+          registerLeaveGuard={registerLeaveGuard}
         />
       )
     }
@@ -586,6 +587,7 @@ function App() {
         initialIntervals={view.intervals}
         onSave={handleBuilderSave}
         onClose={() => setView(null)}
+        registerLeaveGuard={registerLeaveGuard}
       />
     )
   }
@@ -611,7 +613,7 @@ function App() {
             <strong>Profile</strong>: enter your 2K and pick a tier. That sets your two thresholds (LT1 and LT2) and your five training zones: UT2, UT1, AT, TR and AN. Have a recent all-out 6K? Choose <em>Custom</em> and the app fits your own fade from 2K to 6K instead of an average rower's.
           </li>
           <li>
-            <strong>Workouts</strong>: open a preset or build your own. Give each interval a zone, drag the pace bar to an exact split, or choose <em>Best effort</em> and the app finds the fastest splits you can hold across the whole session.
+            <strong>Workouts</strong>: start from the workouts provided or build your own. Give each interval a zone, drag the pace bar to an exact split, or choose <em>Best effort</em> and the app finds the fastest splits you can hold across the whole session.
           </li>
           <li>
             <strong>Row it</strong>: connect a Concept2 PM5 over Bluetooth to load the workout onto the erg and row to a full-screen target. The target changes colour as you go from on pace to too fast, and long steady rows warn you if your heart rate drifts up. Afterwards, upload the row to your Concept2 Logbook.
@@ -623,6 +625,7 @@ function App() {
         <p className="hint">
           Targets are estimates from a critical-power model fitted to your profile. Your data stays in this browser.
         </p>
+        <Glossary />
         <p className="hint">
           <button
             type="button"
@@ -836,6 +839,7 @@ function App() {
 
           {!profile && <p className="error">Enter a plausible 2K time (5:00–15:00).</p>}
           {fit && <TierInsight fit={fit} sixKProvided={profile?.sixKSeconds !== undefined} />}
+          {fit && <TestPredictions fit={fit} />}
           {fit && (
             <ZoneSettings
               fit={fit}
@@ -858,7 +862,7 @@ function App() {
         <section className="panel">
           <h2>Target splits</h2>
           <p className="panel-intro">
-            The splits to aim for in preset workouts and anything you've saved. Tap <em>+ Add workout</em> to build your own, or tap a saved card to edit it.
+            The splits to aim for in each of your workouts. Tap <em>+ Add workout</em> to build your own, or tap a card to open it.
           </p>
           <WorkoutList
             fit={fit}
@@ -866,7 +870,6 @@ function App() {
             shareStatuses={shareStatuses}
             onAddWorkout={handleAddWorkout}
             onOpenSavedWorkout={handleOpenSavedWorkout}
-            onOpenPreset={handleOpenPreset}
             onShareWorkout={handleShareWorkout}
             onReorderWorkouts={handleReorderWorkouts}
             onMoveWorkoutToEdge={handleMoveWorkoutToEdge}
