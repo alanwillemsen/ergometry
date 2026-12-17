@@ -36,12 +36,32 @@ export const DRIFT_BASELINE_END_SECONDS = 600
 export const DRIFT_WINDOW_SECONDS = 90
 // Percent rise over the baseline heart rate that triggers the live warning.
 export const DRIFT_WARN_PCT = 5
+// The warning is for heart rate that is still climbing. Once it is above the
+// baseline it is compared with itself 10 minutes earlier (two 5-minute
+// averages); a rise smaller than this percent of the baseline counts as level.
+export const DRIFT_TREND_WINDOW_SECONDS = 300
+export const DRIFT_TREND_GAP_SECONDS = 600
+export const DRIFT_RISING_PCT = 1.5
+// A real heart does not move this many beats inside 15 seconds at a steady
+// split. Steps like that come from the sensor (wrist watches are prone to
+// them when rowing) or from an irregular rhythm, and either way the readings
+// around them cannot be used to judge drift.
+export const HR_JUMP_BEATS = 10
+export const HR_JUMP_WINDOW_SECONDS = 15
+// How long after a jump the live reading stays unjudged: long enough for both
+// trend windows to be clear of it.
+export const HR_JUMP_MEMORY_SECONDS = 900
+// After the row, this many jumps in a session rule out a drift verdict.
+export const ROW_DRIFT_MAX_JUMPS = 2
 
 export type LiveDrift =
   | { state: 'no-hr' }
   | { state: 'settling'; hr: number }
+  /** Heart rate jumped in the last 15 minutes; drift is not judged. */
+  | { state: 'erratic'; hr: number }
   | {
-      state: 'ok' | 'warn'
+      /** `level`: above the baseline but no longer climbing. */
+      state: 'ok' | 'level' | 'warn'
       hr: number
       baseline: number
       /** Current minus baseline, in beats per minute. */
@@ -51,6 +71,34 @@ export type LiveDrift =
     }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b)
+  return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
+}
+
+// Times (work seconds) at which heart rate stepped by HR_JUMP_BEATS or more
+// between one 15-second stretch and the next. Medians, so a single stray
+// reading is not a jump. Only settled readings count: heart rate does move
+// that fast at the start and just after a rest.
+export function hrJumps(samples: ReadonlyArray<HrSample>): number[] {
+  const v = samples.filter((s) => s.hr > 0 && !s.unsettled && s.t >= DRIFT_SETTLE_SECONDS)
+  const out: number[] = []
+  let a = 0 // first sample of the earlier stretch
+  let b = 0 // first sample of the later stretch
+  for (let i = 0; i < v.length; i++) {
+    const t = v[i].t
+    while (v[a].t <= t - 2 * HR_JUMP_WINDOW_SECONDS) a++
+    while (v[b].t <= t - HR_JUMP_WINDOW_SECONDS) b++
+    if (b - a < 3 || i - b + 1 < 3) continue
+    const before = median(v.slice(a, b).map((s) => s.hr))
+    const after = median(v.slice(b, i + 1).map((s) => s.hr))
+    if (Math.abs(after - before) < HR_JUMP_BEATS) continue
+    // One step is seen by several consecutive strokes; count it once.
+    if (out.length === 0 || t - out[out.length - 1] > 3 * HR_JUMP_WINDOW_SECONDS) out.push(t)
+    else out[out.length - 1] = t
+  }
+  return out
+}
 
 export function liveDrift(samples: HrSample[]): LiveDrift {
   const valid = samples.filter((s) => s.hr > 0)
@@ -70,10 +118,26 @@ export function liveDrift(samples: HrSample[]): LiveDrift {
   if (last.unsettled || now < DRIFT_BASELINE_END_SECONDS || base.length < 2) {
     return { state: 'settling', hr }
   }
+  const jumps = hrJumps(valid)
+  if (jumps.length > 0 && now - jumps[jumps.length - 1] < HR_JUMP_MEMORY_SECONDS) {
+    return { state: 'erratic', hr }
+  }
   const baseline = mean(base)
   const deltaBeats = hr - baseline
   const pct = (deltaBeats / baseline) * 100
-  return { state: pct > DRIFT_WARN_PCT ? 'warn' : 'ok', hr, baseline, deltaBeats, pct }
+  if (pct <= DRIFT_WARN_PCT) return { state: 'ok', hr, baseline, deltaBeats, pct }
+  // Above the baseline. Still climbing, or has it levelled off? Compare the
+  // last 5 minutes with the 5 minutes that ended 5 minutes ago. Until there
+  // is enough settled rowing behind us for that, assume it is still climbing.
+  const settled = valid.filter((s) => !s.unsettled)
+  const earlierFrom = now - DRIFT_TREND_GAP_SECONDS - DRIFT_TREND_WINDOW_SECONDS
+  const earlier = settled
+    .filter((s) => s.t > earlierFrom && s.t <= now - DRIFT_TREND_GAP_SECONDS)
+    .map((s) => s.hr)
+  const latest = settled.filter((s) => s.t > now - DRIFT_TREND_WINDOW_SECONDS).map((s) => s.hr)
+  const judged = earlierFrom >= DRIFT_SETTLE_SECONDS && earlier.length >= 2 && latest.length >= 2
+  const rising = !judged || ((mean(latest) - mean(earlier)) / baseline) * 100 > DRIFT_RISING_PCT
+  return { state: rising ? 'warn' : 'level', hr, baseline, deltaBeats, pct }
 }
 
 // ── After the row ───────────────────────────────────────────────────────────
@@ -101,6 +165,8 @@ export const ROW_DRIFT_HIGH_PCT = 5
 
 export type RowDrift =
   | { qualifies: false; reason: 'too-short' | 'no-hr' | 'unsteady' }
+  /** Heart rate stepped up or down within seconds; `jumps` is how often. */
+  | { qualifies: false; reason: 'erratic-hr'; jumps: number }
   | {
       qualifies: true
       firstHalfHr: number
@@ -134,6 +200,9 @@ export function rowDrift(strokes: PieceStroke[]): RowDrift {
   if (!isFinite(p1) || !isFinite(p2) || Math.abs(p2 - p1) / p1 > ROW_DRIFT_MAX_PACE_CHANGE) {
     return { qualifies: false, reason: 'unsteady' }
   }
+
+  const jumps = hrJumps(strokes).length
+  if (jumps >= ROW_DRIFT_MAX_JUMPS) return { qualifies: false, reason: 'erratic-hr', jumps }
 
   const firstHalfHr = mean(first.filter((s) => s.hr > 0).map((s) => s.hr))
   const secondHalfHr = mean(second.filter((s) => s.hr > 0).map((s) => s.hr))
@@ -218,7 +287,11 @@ export function workoutDrift(
 }
 
 export function rowDriftMessage(d: RowDrift): string | null {
-  if (!d.qualifies) return null
+  if (!d.qualifies) {
+    return d.reason === 'erratic-hr'
+      ? `Heart rate jumped ${HR_JUMP_BEATS} bpm or more within seconds ${d.jumps} times at a steady split, so drift was not judged. Jumps like that usually come from the sensor; a wrist watch is prone to them when rowing.`
+      : null
+  }
   const from = Math.round(d.firstHalfHr)
   const to = Math.round(d.secondHalfHr)
   const nums =

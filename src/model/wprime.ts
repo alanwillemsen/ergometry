@@ -423,7 +423,7 @@ export function restPowerForFit(fit: FittedProfile): number {
   return REST_SHARE_OF_CP * fit.cpWatts
 }
 
-export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPrediction {
+function predictUncapped(workout: Workout, fit: FittedProfile): WorkoutPrediction {
   const run = (w: Workout) =>
     predictWorkout(
       w, fit.cpWatts, fit.wPrimeJoules, restPowerForFit(fit), 0, fit.decayK,
@@ -459,6 +459,61 @@ export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPred
     p = run(w)
   }
   return p
+}
+
+// Average power over the whole session, rests included, from the first stroke
+// to the end of the last interval's work.
+function sessionMeanPower(workout: Workout, p: WorkoutPrediction, restPower: number): { mean: number; seconds: number } {
+  let joules = 0
+  let seconds = 0
+  workout.intervals.forEach((iv, i) => {
+    const split = p.perIntervalSplitsSeconds[i]
+    const work = iv.work.kind === 'duration' ? iv.work.seconds : (iv.work.meters * split) / 500
+    joules += powerFromSplit(split) * work
+    seconds += work
+    if (i < workout.intervals.length - 1 && iv.rest.kind === 'duration') {
+      joules += restPower * iv.rest.seconds
+      seconds += iv.rest.seconds
+    }
+  })
+  return { mean: seconds > 0 ? joules / seconds : 0, seconds }
+}
+
+/** Predicted splits for a workout.
+ *
+ *  On top of the W′ balance simulation there is one physical limit: a session
+ *  cannot average more power, rests included, than the rower's best continuous
+ *  effort of the same total length, CP + W′/T. Resting can never return more
+ *  than was spent, so breaking a row into intervals cannot beat that. The
+ *  recovery formulas do not know this, and a fast one (Custom with recovery
+ *  set toward Bartram) lets very short rests refill almost everything. When
+ *  that happens the Best effort intervals are eased, by lowering the share of
+ *  W′ they may use, until the session average fits. Paces the user set by zone
+ *  or split are never changed. */
+export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPrediction {
+  const full = predictUncapped(workout, fit)
+  if (workout.intervals.length < 2 || fit.wPrimeJoules <= 0) return full
+  const rest = restPowerForFit(fit)
+  const over = (p: WorkoutPrediction) => {
+    const { mean, seconds } = sessionMeanPower(workout, p, rest)
+    return seconds > 0 && mean > (fit.cpWatts + fit.wPrimeJoules / seconds) * 1.0005
+  }
+  if (!full.perIntervalSplitsSeconds.every((s) => isFinite(s) && s > 0) || !over(full)) return full
+  const top = typeof workout.maxRedline === 'number' ? workout.maxRedline : 100
+  const at = (max: number) => predictUncapped({ ...workout, maxRedline: max }, fit)
+  // With Best effort using nothing the session may still be over: then the
+  // paces the user chose are the cause, and they are shown as set.
+  let lo = 0
+  let best = at(0)
+  if (over(best)) return full
+  let hi = top
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2
+    const p = at(mid)
+    if (over(p)) hi = mid
+    else { lo = mid; best = p }
+  }
+  return best
 }
 
 // The hardest each interval can be rowed, given everything else in the

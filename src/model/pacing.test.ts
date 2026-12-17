@@ -132,11 +132,11 @@ describe('fitProfile', () => {
     // world-class ratio 0.75 → k = 0.16 × 0.25 = 0.04
     expect(wc.decayK).toBeCloseTo(0.04, 3)
   })
-  it('recoveryAlpha: only World-class uses Bartram (α=1); other tiers use Skiba (α=0)', () => {
+  it('recoveryAlpha: World-class is halfway to Bartram (α=0.5); other tiers use Skiba (α=0)', () => {
     const wc = fitProfile({ twoKSeconds: 420, tier: 'world-class' })
     const comp = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
     const rec = fitProfile({ twoKSeconds: 420, tier: 'recreational' })
-    expect(wc.recoveryAlpha).toBe(1)
+    expect(wc.recoveryAlpha).toBe(0.5)
     expect(comp.recoveryAlpha).toBe(0)
     expect(rec.recoveryAlpha).toBe(0)
   })

@@ -207,8 +207,12 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           Tier-derived α values: <strong>Recreational</strong> and{' '}
           <strong>Competitive</strong> use α = 0 (pure Skiba —
           conservative, matches a mixed-fitness cohort);{' '}
-          <strong>World-class</strong> uses α = 1 (pure Bartram —
-          fast recovery, matches elite repeated-effort data).
+          <strong>World-class</strong> uses α = 0.5, halfway
+          between the two. Pure Bartram (α = 1) refills W′ so fast
+          in short rests that 20 × 40″/20″ came out about 9 s per
+          500 m faster than 2K pace; at 0.5 it lands within a
+          second of 2K pace, the coaching rule of thumb for that
+          session.
           <strong> Custom</strong> exposes α as a slider, but only
           the endpoints are anchored to published data — any
           intermediate α is a linear interpolation between two
@@ -217,6 +221,21 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           (e.g., does this athlete's 40/20×20 actually land at 2K
           pace?), not a dial with a "correct" value for a given
           athlete category.
+        </p>
+        <p>
+          One physical limit sits on top of the simulation. Resting
+          cannot return more than was spent, so a session cannot
+          average more power, rests included, than the best
+          continuous effort of the same total length T:
+        </p>
+        <p className="eq">
+          P̄<sub>session</sub> ≤ CP + W′ / T
+        </p>
+        <p>
+          Neither recovery formula respects this by construction.
+          When a prediction would break it, the Best effort
+          intervals are eased until the session average fits. Paces
+          set by zone or split are left as set.
         </p>
         <p>
           Practical readings at full rest (P&nbsp;≈&nbsp;0): under

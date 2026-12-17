@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   driftSessions,
+  hrJumps,
   liveDrift,
   rowDrift,
   rowDriftMessage,
@@ -48,14 +49,48 @@ describe('liveDrift', () => {
     if (d.state === 'ok') expect(d.deltaBeats).toBeCloseTo(0, 5)
   })
 
+  // 140 through minute 10, then climbing 1 bpm a minute.
+  const climbing = (t: number) => (t < 600 ? 140 : 140 + (t - 600) / 60)
+
   it('warns once heart rate is more than 5% over the baseline', () => {
-    // 140 through minute 10, then 150 (7.1% up).
-    const d = liveDrift(samples(1800, (t) => (t < 600 ? 140 : 150)))
+    const d = liveDrift(samples(1200, climbing))
     expect(d.state).toBe('warn')
     if (d.state === 'warn') {
       expect(d.baseline).toBeCloseTo(140, 5)
-      expect(d.deltaBeats).toBeCloseTo(10, 5)
+      expect(d.deltaBeats).toBeGreaterThan(7)
     }
+  })
+
+  it('keeps warning while heart rate is still climbing', () => {
+    expect(liveDrift(samples(2400, climbing)).state).toBe('warn')
+  })
+
+  it('stops warning once the higher heart rate has been level for 10 minutes', () => {
+    // Climbs 12 bpm between minutes 10 and 22, then holds.
+    const plateau = (t: number) => Math.min(climbing(t), 152)
+    expect(liveDrift(samples(1500, plateau)).state).toBe('warn')
+    const d = liveDrift(samples(2400, plateau))
+    expect(d.state).toBe('level')
+    if (d.state === 'level') expect(d.deltaBeats).toBeCloseTo(12, 5)
+  })
+
+  it('warns again if a level heart rate starts to climb', () => {
+    const again = (t: number) => (t < 2400 ? Math.min(climbing(t), 152) : 152 + (t - 2400) / 60)
+    expect(liveDrift(samples(3000, again)).state).toBe('warn')
+  })
+
+  it('does not judge drift for 15 minutes after heart rate jumps', () => {
+    // 125 to 145 between one stroke and the next, as a wrist sensor can do.
+    const step = (t: number) => (t < 1000 ? 125 : 145)
+    expect(hrJumps(samples(1800, step))).toHaveLength(1)
+    expect(liveDrift(samples(1300, step)).state).toBe('erratic')
+    expect(liveDrift(samples(1890, step)).state).toBe('erratic')
+    expect(liveDrift(samples(1950, step)).state).toBe('level')
+  })
+
+  it('does not call a single stray reading or a steady climb a jump', () => {
+    expect(hrJumps(samples(1800, (t) => (t === 1000 ? 98 : 130)))).toHaveLength(0)
+    expect(hrJumps(samples(2400, climbing))).toHaveLength(0)
   })
 
   it('does not warn at a 4% rise', () => {
@@ -96,6 +131,14 @@ describe('rowDrift', () => {
   it('ignores the first 5 minutes while heart rate climbs', () => {
     const d = rowDrift(piece(3600, (t) => (t < 300 ? 100 : 140)))
     expect(d.qualifies && d.driftPct).toBeCloseTo(0, 5)
+  })
+
+  it('gives no verdict when heart rate jumps about', () => {
+    // Switches between 128 and 148 every 7 minutes at the same split.
+    const d = rowDrift(piece(3600, (t) => (Math.floor(t / 420) % 2 ? 148 : 128)))
+    expect(d.qualifies).toBe(false)
+    if (!d.qualifies) expect(d.reason).toBe('erratic-hr')
+    expect(rowDriftMessage(d)).toMatch(/jumped 10 bpm or more/)
   })
 
   it('calls a large rise high', () => {

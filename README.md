@@ -20,7 +20,7 @@ The splits come from a critical-power model fitted to a 2K time and a tier. The 
 - **Workout editor**: set each interval by zone (UT2, UT1, AT, TR, AN), by dragging a pace bar marked with LT1, LT2 and 2K pace, or as Best effort, where the app finds the fastest splits the whole session allows. A bar on each interval shows how much of the rower's reserve above LT2 (W′) is used by its end.
 - **Share links**: a workout or profile is encoded in the URL. A shared workout carries zones and relative efforts, so each rower who opens it sees their own splits.
 - **PM5 live mode**: connect a Concept2 PM5 over Web Bluetooth, load the workout onto the erg, and row to a full-screen target. The target is white when slower than target, green on pace, amber near the top of the zone and red past it.
-- **Heart-rate drift**: on long steady rows the display warns when heart rate has risen more than 5% above its early-session level at the same pace, and the summary afterwards rates the drift.
+- **Heart-rate drift**: on long steady rows the display warns when heart rate has risen more than 5% above its early-session level at the same pace and is still climbing; the warning clears once it has been level for 10 minutes. The summary afterwards rates the drift. Readings that jump 10 bpm or more within seconds (a wrist sensor losing lock) are flagged and not judged.
 - **Concept2 Logbook**: authorize once via OAuth, then upload finished workouts with stroke and split detail.
 - **Glossary and the science**: every term and abbreviation is defined in the app, and a paper-style page covers the model and its references.
 - **Local-first**: profile and workouts live in `localStorage`. Nothing is sent anywhere except a Logbook upload you trigger.
@@ -52,13 +52,13 @@ Recovery τ (α-blend):    τ = (1−α)·τ_Skiba + α·τ_Bartram
                            τ_Bartram = 2287.2·(CP − P)^(-0.688)           (elite, ~5× faster)
 ```
 
-For a given workout, the app bisects over work-pace to find the highest constant power at which W′ stays ≥ a small safety floor through the last rep. Distance-based reps have their duration derived from that pace each iteration, so the distance-vs-duration interaction is baked in. Each interval's power is capped by its own **Morton ceiling** — for short reps this rises toward P<sub>peak</sub>, for long reps it merges with the CP+W′/t curve (so 2K+ predictions are unchanged). Intervals set by zone or pinned to a split are held fixed, and the solver paces the Best effort intervals around them. A workout-level setting limits how much of W′ Best effort may use (100% by default).
+For a given workout, the app bisects over work-pace to find the highest constant power at which W′ stays ≥ a small safety floor through the last rep. Distance-based reps have their duration derived from that pace each iteration, so the distance-vs-duration interaction is baked in. Each interval's power is capped by its own **Morton ceiling** — for short reps this rises toward P<sub>peak</sub>, for long reps it merges with the CP+W′/t curve (so 2K+ predictions are unchanged). One physical limit is applied on top: a session's average power, rests included, cannot exceed the best continuous power for the same total time (CP + W′/T), and Best effort intervals are eased until it fits. Intervals set by zone or pinned to a split are held fixed, and the solver paces the Best effort intervals around them. A workout-level setting limits how much of W′ Best effort may use (100% by default).
 
 ### Tier → CP / P<sub>2K</sub> ratio
 
 | Tier | CP/P<sub>2K</sub> | P<sub>peak</sub>/P<sub>2K</sub> | Recovery α | Character |
 |---|---|---|---|---|
-| World-class | 0.75 | 2.5 | 1 (Bartram) | Elite; least-squares fit of CP+W′/t to Jensen's 2K/6K/60′ anchors (100% / 85% / 76% of P₂K) |
+| World-class | 0.75 | 2.5 | 0.5 (halfway) | Elite; least-squares fit of CP+W′/t to Jensen's 2K/6K/60′ anchors (100% / 85% / 76% of P₂K) |
 | Competitive | 0.70 | 2.3 | 0 (Skiba) | Club / collegiate / masters, ~8–11 s/500m fade to 6K |
 | Recreational | 0.62 | 2.0 | 0 (Skiba) | Casual / fitness, larger fade |
 | Custom | 0.70 or fit | 2.3 or measured | 0–1 slider | See below |

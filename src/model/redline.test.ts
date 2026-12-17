@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { fitProfile, powerFromSplit, splitFromPower } from './pacing'
-import { intervalLimits, pinFromPower, predictForFit } from './wprime'
+import { intervalLimits, pinFromPower, predictForFit, restPowerForFit } from './wprime'
 import type { Workout, WorkoutInterval } from './workouts'
 
 const fitA = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
@@ -101,7 +101,10 @@ describe('castles', () => {
     for (const s of hard) expect(s).toBeCloseTo(hard[0], 3)
     for (const s of easy) expect(s).toBeCloseTo(easy[0], 3)
     expect(hard[0]).toBeLessThan(splitFromPower(fitA.cpWatts))
-    expect(p.peakRedlinePercent).toBeCloseTo(100, 0)
+    // Just short of empty: the session-average limit eases the hard segments a
+    // touch, because recovery at UT1 is modelled slightly too generously.
+    expect(p.peakRedlinePercent).toBeGreaterThan(95)
+    expect(p.peakRedlinePercent).toBeLessThanOrEqual(100.5)
     // Sawtooth trending up: each hard segment ends higher than the last.
     const ends = p.perIntervalRedlinePercent.filter((_, i) => i % 2 === 0)
     for (let i = 1; i < ends.length; i++) expect(ends[i]).toBeGreaterThan(ends[i - 1])
@@ -228,5 +231,50 @@ describe('a lock set higher than a short interval can reach', () => {
     expect(powerFromSplit(p.perIntervalSplitsSeconds[1])).toBeCloseTo(fitA.cpWatts, -1)
     // The 10-minute interval can still use the whole reserve.
     expect(intervalLimits(wk([short, hold, dur(600, 0)]), fitA)[1].maxRedline).toBeGreaterThan(99)
+  })
+})
+
+describe('short-rest intervals', () => {
+  const session = (n: number, on: number, off: number) =>
+    wk(Array.from({ length: n }, () => dur(on, off)))
+  // Average power from the first stroke to the end of the last interval.
+  const meanPower = (w: ReturnType<typeof wk>, p: ReturnType<typeof predictForFit>, fit: typeof fitA) => {
+    let joules = 0
+    let seconds = 0
+    w.intervals.forEach((iv, i) => {
+      const work = iv.work.kind === 'duration' ? iv.work.seconds : 0
+      joules += powerFromSplit(p.perIntervalSplitsSeconds[i]) * work
+      seconds += work
+      if (i < w.intervals.length - 1 && iv.rest.kind === 'duration') {
+        joules += restPowerForFit(fit) * iv.rest.seconds
+        seconds += iv.rest.seconds
+      }
+    })
+    return { mean: joules / seconds, seconds }
+  }
+
+  it('puts 20 × 40″/20″ within a few seconds of 2K split for every tier', () => {
+    for (const tier of ['world-class', 'competitive', 'recreational'] as const) {
+      for (const twoK of [360, 420, 480]) {
+        const fit = fitProfile({ twoKSeconds: twoK, tier })
+        const p = predictForFit(session(20, 40, 20), fit)
+        expect(Math.abs(p.avgSplitSeconds - twoK / 4)).toBeLessThan(4.5)
+      }
+    }
+  })
+
+  it('never averages more over a session than the best continuous effort of that length', () => {
+    for (const alpha of [0, 0.5, 1]) {
+      const fit = fitProfile({ twoKSeconds: 360, tier: 'custom', customRecoveryAlpha: alpha })
+      for (const w of [session(20, 40, 20), session(20, 60, 60), session(10, 100, 60), session(8, 30, 30)]) {
+        const { mean, seconds } = meanPower(w, predictForFit(w, fit), fit)
+        expect(mean).toBeLessThanOrEqual((fit.cpWatts + fit.wPrimeJoules / seconds) * 1.001)
+      }
+    }
+  })
+
+  it('leaves a session alone when it is already inside the limit', () => {
+    const p = predictForFit(session(4, 600, 120), fitA)
+    expect(p.peakRedlinePercent).toBeCloseTo(100, 0)
   })
 })

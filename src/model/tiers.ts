@@ -65,7 +65,12 @@ export const TIER_DEFS: Record<Exclude<Tier, 'custom'>, TierDef> = {
       'Elite / international rowers; very aerobic, small fade to 6K / 60\u2032.',
     cpRatio: 0.75,
     peakRatio: 2.5,
-    recoveryAlpha: 1,
+    // Halfway between Skiba and Bartram. Fully Bartram (1) refills W′ so fast
+    // in short rests that 20 × 40″/20″ came out 9 s per 500 m faster than 2K
+    // pace, with a session average above the rower's best continuous
+    // 20-minute power. At 0.5 that session lands within a second of 2K pace,
+    // which is the coaching rule of thumb for it.
+    recoveryAlpha: 0.5,
   },
   competitive: {
     id: 'competitive',

@@ -375,6 +375,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
             <div className={`rd-hr${drift.state === 'warn' ? ' is-warn' : ''}`}>
               <span className="rd-hr-value">♥ {Math.round(drift.hr)}</span>
               {drift.state === 'warn' && <div className="rd-hr-msg">HR rising</div>}
+              {drift.state === 'erratic' && <div className="rd-hr-msg">HR jumping</div>}
             </div>
           )}
         </div>
