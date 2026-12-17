@@ -165,11 +165,16 @@ export function encodeWorkout(workout: Workout, opts?: EncodeOpts): Uint8Array[]
   if (intervals.length === 0) throw new Error('Workout has no intervals')
   validateWorkout(workout)
 
-  const hasRest = intervals.some(iv => iv.rest.kind !== 'none')
-  if (intervals.length === 1 && !hasRest) {
-    return encodeSingle(intervals[0])
+  // The rest after the last interval is not programmed: the workout is over
+  // when the last piece ends, so the rower can upload straight away instead
+  // of waiting for the monitor to count the rest down.
+  const programmed = intervals.map((iv, i) =>
+    i === intervals.length - 1 ? { ...iv, rest: { kind: 'none' } as Rest } : iv,
+  )
+  if (programmed.length === 1) {
+    return encodeSingle(programmed[0])
   }
-  return encodeVariableInterval(intervals, opts?.perIntervalPaceSeconds)
+  return encodeVariableInterval(programmed, opts?.perIntervalPaceSeconds)
 }
 
 // Single-piece workout (1 interval, no rest): fixed-distance-splits or

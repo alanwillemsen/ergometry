@@ -502,6 +502,19 @@ function App() {
     setView(null)
   }
 
+  // A copy placed just above the original and opened for editing, as the
+  // starting point for a similar workout.
+  const handleDuplicateWorkout = (id: string) => {
+    const copyId = generateId()
+    setSavedWorkouts((prev) => {
+      const at = prev.findIndex((w) => w.id === id)
+      if (at < 0) return prev
+      const copy = { ...prev[at], id: copyId, name: `${prev[at].name} (copy)` }
+      return [...prev.slice(0, at), copy, ...prev.slice(at)]
+    })
+    setView({ kind: 'edit', id: copyId })
+  }
+
   const handleMoveWorkoutToEdge = (id: string, edge: 'top' | 'bottom') => {
     setSavedWorkouts((prev) => {
       const idx = prev.findIndex((w) => w.id === id)
@@ -571,6 +584,7 @@ function App() {
           onSave={handleBuilderSave}
           onDelete={() => handleDeleteWorkout(id)}
           onEdit={() => setView({ kind: 'edit', id })}
+          onCopy={() => handleDuplicateWorkout(id)}
           onClose={() => setView(null)}
           registerLeaveGuard={registerLeaveGuard}
         />

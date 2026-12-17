@@ -253,6 +253,11 @@ export function WorkoutView({
                 )}
               </div>
               <div className="view-footer-right">
+                {mode === 'view-saved' && onCopy && (
+                  <button type="button" className="view-secondary-btn" onClick={onCopy}>
+                    Duplicate
+                  </button>
+                )}
                 {primaryBtn && (
                   <button
                     type="button"

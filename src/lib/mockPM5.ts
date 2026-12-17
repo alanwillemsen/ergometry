@@ -148,7 +148,9 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
           : iv
             ? (iv.work.meters * splitSec) / 500
             : 0
-      const restDuration = iv?.rest.kind === 'duration' ? iv.rest.seconds : 0
+      // As on the real monitor, the rest after the last interval is not programmed.
+      const isLast = intervalIdx === workout.intervals.length - 1
+      const restDuration = !isLast && iv?.rest.kind === 'duration' ? iv.rest.seconds : 0
 
       elapsedTotal += dt
       phaseElapsed += dt
