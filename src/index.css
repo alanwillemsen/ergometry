@@ -926,6 +926,8 @@ code {
 }
 .seg-notes input.seg-rate-input { flex: 0 0 9ch; font-family: var(--mono); }
 .seg-notes input.seg-rate-input.is-invalid { border-color: var(--error); }
+.seg-row input.is-invalid { border-color: var(--error); }
+.seg-eased { margin-top: 6px; }
 .seg-per-stroke { color: var(--text); }
 .seg-row span { font-size: 0.8125rem; color: var(--text); white-space: nowrap; }
 .seg-row input[type='text'],

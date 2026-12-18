@@ -28,7 +28,7 @@ import {
   type TrainingZone,
 } from '../model/pacing'
 import { intervalLimits, pinFromPower, predictForFit, type IntervalLimit } from '../model/wprime'
-import type { Band, Workout, WorkoutInterval, WorkoutPrediction } from '../model/workouts'
+import type { Band, Workout, WorkoutInterval, WorkoutPrediction, ZoneCap } from '../model/workouts'
 import { intervalRate, parseRate } from '../model/workouts'
 import { RedlineChart } from './RedlineChart'
 import { PaceBar } from './PaceBar'
@@ -48,6 +48,8 @@ export interface EditableInterval {
   // the pace). All are profile-relative so a saved workout rescales when the
   // profile changes or the workout is shared.
   band?: Band
+  // TR / AN pill: Best effort, but no faster than the zone's target.
+  zoneCap?: ZoneCap
   // Anaerobic slider: Redline at the end of this interval, as a percent of
   // the workout's max Redline (100 = this interval takes you to the max).
   redlineTarget?: number
@@ -85,6 +87,16 @@ export function emptyInterval(): EditableInterval {
   return { id: newIntervalId(), workKind: 'duration', workValue: '5:00', restValue: '0:00' }
 }
 
+// Read a typed work length. The unit follows the text: a colon makes it a
+// time (5:00), a bare number is meters (2000, or 2000m). Null when it is
+// neither, or not positive.
+function readWork(raw: string): { workKind: RepKind; workValue: string } | null {
+  const t = raw.trim().replace(/\s*m$/i, '')
+  const workKind: RepKind = t.includes(':') ? 'duration' : 'distance'
+  const n = parseValue(workKind, t)
+  return isFinite(n) && n > 0 ? { workKind, workValue: t } : null
+}
+
 function parseValue(kind: RepKind, raw: string): number {
   if (kind === 'distance') {
     const n = Number(raw)
@@ -103,6 +115,7 @@ export function normalizeMaxRedline(v: unknown): number {
 function clearTargets(iv: EditableInterval): EditableInterval {
   const next = { ...iv }
   delete next.band
+  delete next.zoneCap
   delete next.redlineTarget
   delete next.cpPercent
   delete next.effortPercent
@@ -118,6 +131,7 @@ export function workoutToEditableIntervals(workout: Workout): EditableInterval[]
     const restValue = iv.rest.kind === 'duration' ? formatDuration(iv.rest.seconds) : '0:00'
     const e: EditableInterval = { id: newIntervalId(), workKind, workValue, restValue }
     if (iv.band) e.band = iv.band
+    else if (iv.zoneCap) e.zoneCap = iv.zoneCap
     else if (typeof iv.cpPercent === 'number') e.cpPercent = iv.cpPercent
     else if (typeof iv.effortPercent === 'number') e.effortPercent = iv.effortPercent
     else if (typeof iv.lockedWbalPercent === 'number') {
@@ -156,6 +170,7 @@ export function buildWorkoutFromIntervals(
     }
     const iv: WorkoutInterval = { work, rest }
     if (s.band) iv.band = s.band
+    else if (s.zoneCap) iv.zoneCap = s.zoneCap
     else if (typeof s.cpPercent === 'number') iv.cpPercent = s.cpPercent
     else if (typeof s.effortPercent === 'number') iv.effortPercent = s.effortPercent
     else if (typeof s.redlineTarget === 'number') {
@@ -274,6 +289,20 @@ export function WorkoutBuilder({
   // band === undefined is "Auto": no target, the solver picks the pace.
   const setBand = (i: number, band: Band | undefined) =>
     replaceInt(i, (s) => (band ? { ...clearTargets(s), band } : clearTargets(s)))
+  const setZoneCap = (i: number, zoneCap: ZoneCap) =>
+    replaceInt(i, (s) => ({ ...clearTargets(s), zoneCap }))
+  // Change an interval's length. A split the user set by hand above LT2 is
+  // stored relative to the interval's all-out power, which moves with the
+  // length, so it is re-pinned here to keep the split where they put it.
+  const setWork = (i: number, patch: Pick<EditableInterval, 'workValue'> & { workKind?: RepKind }) =>
+    replaceInt(i, (s) => {
+      const next = { ...s, ...patch }
+      const split = prediction?.perIntervalSplitsSeconds[i]
+      if (s.effortPercent == null || !fit || split == null || !isFinite(split)) return next
+      const built = buildWorkoutFromIntervals('', [next])
+      if (!built) return next
+      return { ...clearTargets(next), ...pinFromPower(built.intervals[0], powerFromSplit(split), fit) }
+    })
   // Pin an interval to a typed split. The split is converted to a profile-
   // relative target on the spot; the absolute pace is never stored.
   const setSplit = (i: number, splitSeconds: number) => {
@@ -441,6 +470,8 @@ export function WorkoutBuilder({
                 onToggleSelect={() => toggleSelect(id)}
                 setInt={setInt}
                 setBand={setBand}
+                setZoneCap={setZoneCap}
+                setWork={setWork}
                 setSplit={setSplit}
                 onDuplicate={() => duplicateInt(i)}
                 onRemove={() => removeInt(i)}
@@ -518,6 +549,8 @@ interface SortableIntervalCardProps {
   onToggleSelect: () => void
   setInt: (i: number, patch: Partial<EditableInterval>) => void
   setBand: (i: number, band: Band | undefined) => void
+  setZoneCap: (i: number, zoneCap: ZoneCap) => void
+  setWork: (i: number, patch: Pick<EditableInterval, 'workValue'> & { workKind?: RepKind }) => void
   setSplit: (i: number, splitSeconds: number) => void
   onDuplicate: () => void
   onRemove: () => void
@@ -543,6 +576,8 @@ function SortableIntervalCard({
   onToggleSelect,
   setInt,
   setBand,
+  setZoneCap,
+  setWork,
   setSplit,
   onDuplicate,
   onRemove,
@@ -739,21 +774,32 @@ function SortableIntervalCard({
       <div className="seg-row">
         <label className="seg-work">
           <span>Work</span>
-          <input
-            type="text"
+          <CommitInput
             value={iv.workValue}
-            onChange={(e) => setInt(i, { workValue: e.target.value })}
-            placeholder={iv.workKind === 'distance' ? 'meters' : 'm:ss'}
+            isValid={(v) => readWork(v) !== null}
+            onCommit={(v) => {
+              const w = readWork(v)
+              if (w) setWork(i, w)
+            }}
+            placeholder="m:ss or meters"
+            title="A time (5:00) or a distance in meters (2000). The unit follows what you type."
             disabled={readOnly}
           />
           <select
             value={iv.workKind}
-            onChange={(e) =>
-              setInt(i, {
-                workKind: e.target.value as RepKind,
-                workValue: e.target.value === 'distance' ? '2000' : '5:00',
-              })
-            }
+            onChange={(e) => {
+              // Switching unit keeps the interval the same length: the value
+              // is converted at the current target split, not reset.
+              const workKind = e.target.value as RepKind
+              const split = prediction?.perIntervalSplitsSeconds[i]
+              const now = parseValue(iv.workKind, iv.workValue)
+              const known = split != null && isFinite(split) && split > 0 && isFinite(now) && now > 0
+              const workValue =
+                workKind === 'distance'
+                  ? known ? String(Math.max(100, Math.round((500 * now) / split / 5) * 5)) : '2000'
+                  : known ? formatDuration((now * split) / 500) : '5:00'
+              setWork(i, { workKind, workValue })
+            }}
             disabled={readOnly}
           >
             <option value="distance">meters</option>
@@ -766,13 +812,14 @@ function SortableIntervalCard({
           return (
             <label className={`seg-rest${restIsZero ? ' is-zero' : ''}`}>
               <span>Rest</span>
-              <input
-                type="text"
+              <CommitInput
                 value={iv.restValue}
-                onChange={(e) => setInt(i, { restValue: e.target.value })}
-                onBlur={(e) => {
-                  if (e.target.value.trim() === '') setInt(i, { restValue: '0:00' })
+                isValid={(v) => {
+                  const n = parseTime(v)
+                  return isFinite(n) && n >= 0
                 }}
+                emptyValue="0:00"
+                onCommit={(v) => setInt(i, { restValue: v })}
                 placeholder="m:ss"
                 disabled={readOnly}
               />
@@ -809,14 +856,20 @@ function SortableIntervalCard({
         // pace, and the zone pill that lights up is the zone the split lands
         // in, however it was set (pill, dragged or typed).
         const bestActive =
-          !iv.band && iv.cpPercent == null && iv.effortPercent == null && typeof iv.redlineTarget !== 'number'
+          !iv.band && !iv.zoneCap && iv.cpPercent == null && iv.effortPercent == null && typeof iv.redlineTarget !== 'number'
         const predictedSplit = prediction?.perIntervalSplitsSeconds[i]
         const landed: TrainingZone | null =
-          fit && predictedSplit != null ? trainingZoneOf(powerFromSplit(predictedSplit), fit) : (iv.band ?? null)
+          fit && predictedSplit != null
+            ? trainingZoneOf(powerFromSplit(predictedSplit), fit)
+            : (iv.band ?? iv.zoneCap ?? null)
         const pick = (z: TrainingZone) => {
           if (z === 'UT2' || z === 'UT1' || z === 'AT') setBand(i, z)
-          else if (fit) setSplit(i, splitFromPower(zonePillPower(z, fit)))
+          else setZoneCap(i, z)
         }
+        // A TR / AN interval that cannot reach its zone target is being paced
+        // by Best effort: that pill is outlined, the mirror of how Best effort
+        // outlines the zone it lands in.
+        const eased = zoneCapEased(iv.zoneCap, predictedSplit, fit)
         return (
           <div className="seg-bands" role="group" aria-label="Pace target">
             <span className="seg-bands-label">Target</span>
@@ -831,7 +884,7 @@ function SortableIntervalCard({
                   }`}
                   onClick={() => pick(z)}
                   title={zoneDescription(z)}
-                  disabled={readOnly || (!fit && (z === 'TR' || z === 'AN'))}
+                  disabled={readOnly}
                   aria-pressed={here && !bestActive}
                 >
                   {z}
@@ -840,9 +893,13 @@ function SortableIntervalCard({
             })}
             <button
               type="button"
-              className={`band-pill${bestActive ? ' is-active' : ''}`}
+              className={`band-pill${bestActive ? ' is-active' : eased ? ' is-landed' : ''}`}
               onClick={() => setBand(i, undefined)}
-              title="Best effort: the app works out the fastest splits this whole workout allows, up to its max. The zone it lands in is outlined."
+              title={
+                eased
+                  ? `This interval is too long to hold the ${iv.zoneCap} target, so it is paced as Best effort: the fastest this whole workout allows, up to its max.`
+                  : 'Best effort: the app works out the fastest splits this whole workout allows, up to its max. The zone it lands in is outlined.'
+              }
               disabled={readOnly}
               aria-pressed={bestActive}
             >
@@ -927,6 +984,18 @@ function SortableIntervalCard({
                 onChange={readOnly ? undefined : (v) => setSplit(i, v)}
               />
             )}
+            {(() => {
+              if (!iv.zoneCap || !fit || !zoneCapEased(iv.zoneCap, split, fit)) return null
+              const zone = trainingZoneOf(powerFromSplit(split), fit)
+              const target = formatSplit(splitFromPower(zonePillPower(iv.zoneCap, fit)))
+              return (
+                <div className="seg-per-stroke seg-eased">
+                  {zone === iv.zoneCap
+                    ? `Limited by Best effort: too long to hold the ${iv.zoneCap} target of ${target}, so this is the fastest the workout allows.`
+                    : `Too long for ${iv.zoneCap}: the fastest the workout allows is in ${zone}. Shorten the interval, add rest, or pick ${zone}.`}
+                </div>
+              )
+            })()}
             {redline != null && (
               <RedlineIndicator pct={redline} split={split} fit={fit} />
             )}
@@ -949,6 +1018,58 @@ function SortableIntervalCard({
         )
       })()}
     </div>
+  )
+}
+
+// True when a TR / AN interval is slower than its zone target, i.e. Best
+// effort, not the zone, is setting the pace. A twentieth of a second per
+// 500 m of slack keeps solver noise from tripping it.
+function zoneCapEased(
+  zoneCap: ZoneCap | undefined,
+  split: number | undefined,
+  fit: FittedProfile | null,
+): boolean {
+  if (!zoneCap || !fit || split == null || !isFinite(split)) return false
+  return split > splitFromPower(zonePillPower(zoneCap, fit)) + 0.05
+}
+
+// Text field that applies its value on Enter or on leaving the field, not on
+// every keystroke: typing 1205 would otherwise pass through 1 m, 12 m and
+// 120 m, redrawing the whole card each time. Escape, or leaving an invalid
+// value, puts the last good value back.
+function CommitInput({
+  value,
+  onCommit,
+  isValid,
+  emptyValue,
+  ...rest
+}: {
+  value: string
+  onCommit: (value: string) => void
+  isValid: (value: string) => boolean
+  // What an emptied field becomes. Without it, empty restores the old value.
+  emptyValue?: string
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'>) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    if (draft === null) return
+    const v = draft.trim() === '' && emptyValue !== undefined ? emptyValue : draft.trim()
+    if (v !== value && isValid(v)) onCommit(v)
+    setDraft(null)
+  }
+  return (
+    <input
+      {...rest}
+      type="text"
+      className={draft !== null && draft.trim() !== '' && !isValid(draft.trim()) ? 'is-invalid' : undefined}
+      value={draft ?? value}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        else if (e.key === 'Escape') setDraft(null)
+      }}
+    />
   )
 }
 
@@ -1056,9 +1177,9 @@ function zoneDescription(z: TrainingZone): string {
     case 'AT':
       return 'AT: at LT2, where the reserve neither drains nor refills.'
     case 'TR':
-      return 'TR: above LT2, up to 2K pace. Sets the middle of the zone; drag the pace bar to adjust.'
+      return 'TR: above LT2, up to 2K pace. Aims for the middle of the zone, eased to Best effort if the interval is too long to hold it. Drag the pace bar to set your own.'
     case 'AN':
-      return 'AN: 2K pace and faster. Sets 2K pace; drag the pace bar or type a split to go faster.'
+      return 'AN: 2K pace and faster. Aims for 2K pace, eased to Best effort if the interval is too long to hold it. Drag the pace bar or type a split to go faster.'
   }
 }
 

@@ -16,6 +16,7 @@ function sameInterval(a: WorkoutInterval, b: WorkoutInterval): boolean {
     // Different targets mean different splits, so e.g. alternating hard/easy
     // segments of equal length must not collapse into one "N ×" line.
     a.band === b.band &&
+    a.zoneCap === b.zoneCap &&
     a.cpPercent === b.cpPercent &&
     a.effortPercent === b.effortPercent &&
     a.lockedWbalPercent === b.lockedWbalPercent

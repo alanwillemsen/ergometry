@@ -17,6 +17,12 @@ export type Rest =
 export type Band = 'UT2' | 'UT1' | 'AT'
 export const BANDS: Band[] = ['UT2', 'UT1', 'AT']
 
+// The two zones above threshold. Unlike a band these are not a fixed power:
+// the interval is paced as Best effort, but no faster than the zone's target
+// (the middle of TR, or 2K power for AN). A short interval sits on the
+// target; one too long to hold it is eased to what the workout allows.
+export type ZoneCap = 'TR' | 'AN'
+
 export interface WorkoutInterval {
   work: Rep
   rest: Rest
@@ -27,6 +33,9 @@ export interface WorkoutInterval {
   // When set, pin this interval's work-power to the band's target (derived
   // from the fitted profile). Band overrides lockedWbalPercent.
   band?: Band
+  // Best effort, capped at this zone's target power (see ZoneCap). Ignored
+  // when a band or a pinned pace is set.
+  zoneCap?: ZoneCap
   // Pinned sub-threshold pace as a percent of CP (e.g. 92 → 0.92·CP). Set
   // when the user types a split at or below AT pace. Profile-relative, so
   // the split rescales with the athlete.

@@ -1,8 +1,8 @@
 import type { RedlineZone, Workout, WorkoutPrediction, WorkoutInterval } from './workouts'
 import { REDLINE_ZONE_LABELS } from './workouts'
-import type { Band } from './workouts'
+import type { Band, ZoneCap } from './workouts'
 import type { FittedProfile } from './pacing'
-import { bandPower, mortonPowerAtDuration, powerFromSplit, solveSplitForDistanceMorton, splitFromPower } from './pacing'
+import { bandPower, mortonPowerAtDuration, powerFromSplit, solveSplitForDistanceMorton, splitFromPower, zonePillPower } from './pacing'
 
 /**
  * Skiba integral W'bal model:
@@ -428,6 +428,7 @@ function predictUncapped(workout: Workout, fit: FittedProfile): WorkoutPredictio
     predictWorkout(
       w, fit.cpWatts, fit.wPrimeJoules, restPowerForFit(fit), 0, fit.decayK,
       fit.wPrimeMortonJoules, fit.kSeconds, fit.recoveryAlpha, fit.bandWatts,
+      { TR: zonePillPower('TR', fit), AN: zonePillPower('AN', fit) },
     )
   // Locks the rower cannot meet are replaced, for the calculation only, by
   // what actually happens. The stored lock is left untouched.
@@ -488,8 +489,9 @@ function sessionMeanPower(workout: Workout, p: WorkoutPrediction, restPower: num
  *  recovery formulas do not know this, and a fast one (Custom with recovery
  *  set toward Bartram) lets very short rests refill almost everything. When
  *  that happens the Best effort intervals are eased, by lowering the share of
- *  W′ they may use, until the session average fits. Paces the user set by zone
- *  or split are never changed. */
+ *  W′ they may use, until the session average fits. TR and AN intervals are
+ *  Best effort under a cap, so they ease too. Paces set by UT2, UT1, AT or a
+ *  typed split are never changed. */
 export function predictForFit(workout: Workout, fit: FittedProfile): WorkoutPrediction {
   const full = predictUncapped(workout, fit)
   if (workout.intervals.length < 2 || fit.wPrimeJoules <= 0) return full
@@ -698,9 +700,16 @@ function solveSubProblem(
   // undefined. Parallel to subWorkout.intervals.
   subBandPowers?: (number | undefined)[],
   recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
+  // Upper bound on the power of a free interval (TR / AN zone targets).
+  // Undefined entries are unbounded. Parallel to subWorkout.intervals.
+  subCapPowers?: (number | undefined)[],
 ): number[] {
   const N = subWorkout.intervals.length
   const bands = subBandPowers ?? new Array<number | undefined>(N).fill(undefined)
+  const capped = (i: number, p: number) => {
+    const cap = subCapPowers?.[i]
+    return cap !== undefined ? Math.min(cap, p) : p
+  }
 
   if (N === 1) {
     if (bands[0] !== undefined) return [bands[0]!]
@@ -721,7 +730,7 @@ function solveSubProblem(
       ]
     }
     return [
-      bisectPower(
+      capped(0, bisectPower(
         subWorkout,
         cpWatts,
         wPrimeJoules,
@@ -732,7 +741,7 @@ function solveSubProblem(
         kSeconds,
         initialWbal,
         recoveryAlpha,
-      ),
+      )),
     ]
   }
 
@@ -774,7 +783,7 @@ function solveSubProblem(
     }
     return soloPowers.map((sp, i) => {
       if (bands[i] !== undefined) return bands[i]!
-      return cpWatts + (alpha - 1) * (sp - cpWatts)
+      return capped(i, cpWatts + (alpha - 1) * (sp - cpWatts))
     })
   }
 
@@ -857,6 +866,9 @@ export function predictWorkout(
   recoveryAlpha: number = DEFAULT_RECOVERY_ALPHA,
   // Coach-set band powers; defaults to the CP-relative bands.
   bandWatts?: Record<Band, number>,
+  // Target powers for TR / AN intervals, which are Best effort under a cap.
+  // Without it those intervals are plain Best effort.
+  zoneCapWatts?: Record<ZoneCap, number>,
 ): WorkoutPrediction {
   const N = workout.intervals.length
 
@@ -867,6 +879,12 @@ export function predictWorkout(
       iv, cpWatts, wPrimeJoules, restPower, decayK, wPrimeMortonJoules, kSeconds, recoveryAlpha,
       bandWatts,
     ),
+  )
+
+  const capPowers: (number | undefined)[] = workout.intervals.map((iv, i) =>
+    iv.zoneCap && zoneCapWatts && bandPowers[i] === undefined && typeof iv.lockedWbalPercent !== 'number'
+      ? zoneCapWatts[iv.zoneCap]
+      : undefined,
   )
 
   // Workout-level max Redline → floor on W'bal for Auto intervals. A caller-
@@ -891,6 +909,7 @@ export function predictWorkout(
     const subIntervals = workout.intervals.slice(segStart, i + 1)
     const subWorkout: Workout = { id: `${workout.id}-sub${segStart}`, name: 'sub', intervals: subIntervals }
     const subBandPowers = bandPowers.slice(segStart, i + 1)
+    const subCapPowers = capPowers.slice(segStart, i + 1)
 
     const criterion: SubCriterion = hasLock
       ? { type: 'target', wbal: (lockPct! / 100) * wPrimeJoules }
@@ -908,6 +927,7 @@ export function predictWorkout(
       criterion,
       subBandPowers,
       recoveryAlpha,
+      subCapPowers,
     )
     for (let j = 0; j < subPowers.length; j++) {
       finalPowers[segStart + j] = subPowers[j]

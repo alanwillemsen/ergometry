@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { simulateWorkout, predictWorkout, computeIntervalBounds } from './wprime'
+import { simulateWorkout, predictWorkout, predictForFit, computeIntervalBounds } from './wprime'
 import type { Workout, WorkoutInterval } from './workouts'
-import { bandPower, fitProfile, powerFromSplit } from './pacing'
+import { bandPower, fitProfile, powerFromSplit, splitFromPower, trainingZoneOf, withZones, zonePillPower } from './pacing'
 
 const CP = 300
 const WP = 20_000
@@ -490,5 +490,52 @@ describe('predictWorkout — mixed intervals', () => {
     expect(pred.totalMeters).toBeCloseTo(totalM, 0)
     expect(pred.totalWorkSeconds).toBeCloseTo(totalS, 0)
     expect(pred.avgSplitSeconds).toBeCloseTo((totalS / totalM) * 500, 2)
+  })
+})
+
+describe('TR / AN zone targets: Best effort under a cap', () => {
+  const fit = withZones(fitProfile({ twoKSeconds: 474.8, tier: 'competitive' }))
+  const midTR = splitFromPower(zonePillPower('TR', fit))
+  const one = (work: WorkoutInterval['work'], zoneCap?: 'TR' | 'AN'): Workout => ({
+    id: 't', name: 't', intervals: [{ work, rest: { kind: 'none' }, ...(zoneCap ? { zoneCap } : {}) }],
+  })
+  const split = (w: Workout) => predictForFit(w, fit).perIntervalSplitsSeconds[0]
+
+  it('gives the same split for a time and its matching distance', () => {
+    const byTime = split(one({ kind: 'duration', seconds: 300 }, 'TR'))
+    const byMeters = split(one({ kind: 'distance', meters: 1205 }, 'TR'))
+    expect(byTime).toBeCloseTo(midTR, 3)
+    expect(byMeters).toBeCloseTo(midTR, 3)
+  })
+
+  it('eases a piece too long for the target to Best effort', () => {
+    const work = { kind: 'duration' as const, seconds: 1200 }
+    const tr = split(one(work, 'TR'))
+    expect(tr).toBeGreaterThan(midTR + 1)
+    expect(tr).toBeCloseTo(split(one(work)), 3)
+    expect(trainingZoneOf(powerFromSplit(tr), fit)).toBe('TR')
+  })
+
+  it('follows the workout max when eased', () => {
+    const w = one({ kind: 'duration', seconds: 1200 }, 'TR')
+    const p = predictForFit({ ...w, maxRedline: 80 }, fit)
+    expect(p.peakRedlinePercent).toBeCloseTo(80, 0)
+  })
+
+  it('eases a whole set the rests cannot support, never past the target', () => {
+    const iv: WorkoutInterval = {
+      work: { kind: 'duration', seconds: 480 }, rest: { kind: 'duration', seconds: 60 }, zoneCap: 'TR',
+    }
+    const p = predictForFit({ id: 't', name: 't', intervals: Array.from({ length: 6 }, () => iv) }, fit)
+    expect(p.peakRedlinePercent).toBeLessThanOrEqual(100.1)
+    for (const s of p.perIntervalSplitsSeconds) expect(s).toBeGreaterThan(midTR)
+  })
+
+  it('holds the target through a set the rests do support', () => {
+    const iv: WorkoutInterval = {
+      work: { kind: 'duration', seconds: 120 }, rest: { kind: 'duration', seconds: 300 }, zoneCap: 'TR',
+    }
+    const p = predictForFit({ id: 't', name: 't', intervals: Array.from({ length: 4 }, () => iv) }, fit)
+    for (const s of p.perIntervalSplitsSeconds) expect(s).toBeCloseTo(midTR, 3)
   })
 })

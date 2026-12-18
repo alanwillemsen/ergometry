@@ -38,6 +38,8 @@ function groupHeading(g: IntervalGroup): { main: string; sub: string } {
   const rest = iv.rest.kind === 'duration' ? ` / ${formatDuration(iv.rest.seconds)}r` : ''
   const target = iv.band
     ? iv.band
+    : iv.zoneCap
+      ? iv.zoneCap
     : iv.cpPercent != null
       ? `${iv.cpPercent.toFixed(0)}% CP`
       : iv.effortPercent != null

@@ -87,6 +87,7 @@ function fingerprintWorkout(
     workValue: iv.workValue.trim(),
     restValue: iv.restValue.trim(),
     band: iv.band,
+    zoneCap: iv.zoneCap,
     redlineTarget: iv.redlineTarget,
     cpPercent: iv.cpPercent,
     effortPercent: iv.effortPercent,

@@ -20,7 +20,7 @@ export function workoutCategory(
   if (ivs.length === 1) {
     const iv = ivs[0]
     const bestEffort =
-      !iv.band && iv.cpPercent == null && iv.effortPercent == null && iv.lockedWbalPercent == null
+      !iv.band && !iv.zoneCap && iv.cpPercent == null && iv.effortPercent == null && iv.lockedWbalPercent == null
     if (bestEffort) return 'Test'
   }
   const secs = zoneWorkSeconds(ivs, splitsSeconds, fit)
