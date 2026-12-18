@@ -3,6 +3,7 @@ import type { PM5Connection, PM5StrokeRecord, PM5Telemetry } from '../lib/pm5'
 import { paceZone } from '../model/pacing'
 import { driftSessions, liveDrift, rowDriftMessage, sessionStrokes, workoutDrift } from '../model/drift'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
+import { advanceTiming, estimateRemaining, startTiming, type TimingReport } from '../model/eta'
 import { formatSplit, formatDuration } from '../lib/time'
 import { fullscreenSupported } from '../lib/platform'
 import type { Concept2State } from '../lib/concept2State'
@@ -46,6 +47,18 @@ function intervalPlannedSeconds(iv: Workout['intervals'][number], split: number)
   return work + rest
 }
 
+// Concept2 workout states 3/8/9 = INTERVAL_REST and its two work→rest
+// transitions. All three mean "not rowing the piece right now."
+const isRestState = (ws: number | undefined) => ws === 3 || ws === 8 || ws === 9
+
+function timingReport(t: PM5Telemetry, lastInterval: number): TimingReport {
+  return {
+    elapsedSeconds: t.elapsedSeconds,
+    intervalIndex: Math.min(Math.max(0, t.intervalIndex), lastInterval),
+    isResting: isRestState(t.workoutState),
+  }
+}
+
 // Live pace is averaged over this many strokes (about 15 s) so one hard
 // stroke does not trip the "faster than max" colour.
 const LIVE_PACE_STROKES = 5
@@ -65,12 +78,22 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   const onCloseRef = useRef(onClose)
   useEffect(() => { onCloseRef.current = onClose })
 
+  const lastInterval = workout.intervals.length - 1
+  const [timing, setTiming] = useState(() => {
+    const t = conn.getTelemetry()
+    const report = t ? timingReport(t, lastInterval) : null
+    const all = conn.getStrokes()
+    const last = all[all.length - 1]
+    return startTiming(report, last && last.intervalIndex === report?.intervalIndex ? last.elapsedSeconds : undefined)
+  })
+
   useEffect(() => {
     return conn.onTelemetry((t) => {
       setTelemetry({ ...t })
       setStrokes(conn.getStrokes())
+      setTiming((prev) => advanceTiming(prev, timingReport(t, lastInterval)))
     })
-  }, [conn])
+  }, [conn, lastInterval])
 
   // Fullscreen + landscape lock (landscape lock silently fails on iOS Safari).
   // Exiting fullscreen does NOT close the display — the user may just want to
@@ -156,10 +179,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   // don't duplicate it here.
   const intervalNotes = workout.intervals[intervalIdx]?.notes ?? ''
 
-  // Concept2 workout states 3/8/9 = INTERVAL_REST and its two work→rest
-  // transitions. All three mean "not rowing the piece right now."
-  const ws = telemetry?.workoutState
-  const isResting = ws === 3 || ws === 8 || ws === 9
+  const isResting = isRestState(telemetry?.workoutState)
 
   // Phase-aware "what's coming next" line: during work, surface this
   // interval's rest duration so the rower can pace effort; during rest,
@@ -252,20 +272,66 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     if (endedEarly && !pmEnded && elapsed < 1) setEndedEarly(false)
   }, [endedEarly, pmEnded, elapsed])
 
-  // Capture wall-clock elapsed at each interval transition so within-interval
-  // progress is measured against the current interval, not the plan's sum.
-  // If interval 1 runs long, the bar stays at 1/N until interval 2 actually
-  // starts — it no longer races to 100% off a beaten prediction.
-  const intervalStartRef = useRef<{ idx: number; at: number }>({ idx: intervalIdx, at: elapsed })
-  if (intervalStartRef.current.idx !== intervalIdx) {
-    intervalStartRef.current = { idx: intervalIdx, at: elapsed }
-  }
-  const curIvPlanned = intervalPlannedSeconds(workout.intervals[intervalIdx], targetSplit)
-  const sinceIvStart = Math.max(0, elapsed - intervalStartRef.current.at)
+  // When the current interval and rest began, noted as telemetry arrives.
+  // Within-interval progress is measured against the current interval, not
+  // the plan's sum: if interval 1 runs long, the bar does not race ahead.
+  const curIv = workout.intervals[intervalIdx]
+  const curIvPlanned = intervalPlannedSeconds(curIv, targetSplit)
+  const sinceIvStart = Math.max(0, elapsed - timing.startAt)
+  const ivStartKnown = timing.known && timing.idx === intervalIdx
+  const restAt = timing.rest?.idx === intervalIdx ? timing.rest.at : null
+  const sinceRestStart = !isResting
+    ? null
+    : restAt != null
+      ? Math.max(0, elapsed - restAt)
+      : ivStartKnown && curIv.work.kind === 'duration'
+        ? Math.max(0, sinceIvStart - curIv.work.seconds)
+        : null
+  // Time left: exact for timed work and rests, estimated from pace for work
+  // set by distance. Null when there is nothing reasonable to show.
+  const eta = isEnded
+    ? null
+    : estimateRemaining({
+        workout,
+        targetSplits: prediction.perIntervalSplitsSeconds,
+        intervalIdx,
+        isResting,
+        sinceIntervalStart: ivStartKnown ? sinceIvStart : null,
+        sinceRestStart,
+        strokes,
+      })
+  const totalSeconds = eta ? elapsed + eta.remainingSeconds : 0
   const withinIvFrac = curIvPlanned > 0 ? Math.min(1, sinceIvStart / curIvPlanned) : 0
+  // With an estimate the bar is a true timeline: elapsed over expected total.
+  // Without one it falls back to counting intervals.
   const progressFrac = isEnded
     ? 1
-    : Math.min(1, (intervalIdx + withinIvFrac) / totalIntervals)
+    : eta && totalSeconds > 0
+      ? Math.min(1, elapsed / totalSeconds)
+      : Math.min(1, (intervalIdx + withinIvFrac) / totalIntervals)
+  // The timeline's sections. A rest always runs its set time and ends where
+  // the next interval starts, so it is drawn back from there: rests already
+  // taken in the brighter shade, those to come in the dimmer one. Intervals
+  // that follow on with no rest get a thin mark, like a chapter mark.
+  const marks: number[] = []
+  const rests: Array<{ from: number; to: number; done: boolean }> = []
+  if (eta && totalSeconds > 0) {
+    for (let i = 1; i < totalIntervals; i++) {
+      const at = i <= intervalIdx ? timing.starts[i] : elapsed + eta.upcomingStarts[i - intervalIdx - 1]
+      if (at === undefined || at <= 0 || at > totalSeconds) continue
+      const rest = workout.intervals[i - 1].rest
+      const restSeconds = rest.kind === 'duration' ? rest.seconds : 0
+      if (restSeconds <= 0) {
+        marks.push(at / totalSeconds)
+        continue
+      }
+      const from = Math.max(0, at - restSeconds) / totalSeconds
+      const to = at / totalSeconds
+      const now = Math.min(to, Math.max(from, progressFrac))
+      if (now > from) rests.push({ from, to: now, done: true })
+      if (to > now) rests.push({ from: now, to, done: false })
+    }
+  }
 
   const canUpload =
     isEnded &&
@@ -407,11 +473,37 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
               </button>
             </div>
           ) : (
-            <div className="rd-progress-bar">
-              <div
-                className="rd-progress-fill"
-                style={{ width: `${progressFrac * 100}%` }}
-              />
+            <div className="rd-timeline">
+              <span className="rd-time" aria-label="Time rowed">{formatDuration(elapsed)}</span>
+              <div className="rd-progress-bar">
+                <div
+                  className="rd-progress-fill"
+                  style={{ width: `${progressFrac * 100}%` }}
+                />
+                {rests.map((r, k) => (
+                  <span
+                    key={`r${k}`}
+                    className={`rd-progress-rest${r.done ? ' is-done' : ''}`}
+                    style={{ left: `${r.from * 100}%`, width: `${(r.to - r.from) * 100}%` }}
+                  />
+                ))}
+                {marks.map((m, k) => (
+                  <span key={k} className="rd-progress-mark" style={{ left: `${m * 100}%` }} />
+                ))}
+              </div>
+              {eta && (
+                <span
+                  className="rd-time rd-time-left"
+                  aria-label={eta.estimated ? 'Estimated time left' : 'Time left'}
+                  title={
+                    eta.estimated
+                      ? 'Estimated time left, from your pace so far against the target splits'
+                      : 'Time left'
+                  }
+                >
+                  {formatDuration(eta.remainingSeconds)}
+                </span>
+              )}
             </div>
           )}
         </div>
