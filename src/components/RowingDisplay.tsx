@@ -206,7 +206,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   const isEnded = pmEnded || endedEarly
 
   // Zone pieces (UT2 / UT1) get a max split and, with a heart-rate strap, a
-  // drift readout against the rower's own heart rate in minutes 5 to 10.
+  // drift readout against the rower's own heart rate in minutes 15 to 20.
   // The zone the split lands in decides this, so a typed or dragged split in
   // UT2 is treated the same as the UT2 pill.
   const zoned = useMemo(
@@ -357,11 +357,10 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   }
 
   const onEndEarly = () => {
-    // Soft confirm — partial uploads can be deleted from the Logbook, so this
-    // isn't catastrophically irreversible, but we still gate it to prevent a
-    // fat-finger mid-piece.
+    // Confirmed so a stray tap mid-piece does not end the row. Ending only
+    // shows the DONE screen; uploading from there is a separate choice.
     const ok = window.confirm(
-      'Stop the workout here and upload what you\'ve done so far?',
+      'End the workout here? Nothing is uploaded unless you choose to on the next screen.',
     )
     if (ok) setEndedEarly(true)
   }
@@ -389,15 +388,6 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
           onClick={enterFullscreen}
         >
           ⛶ Fullscreen
-        </button>
-      )}
-      {!isEnded && (telemetry?.elapsedSeconds ?? 0) > 0 && (
-        <button
-          type="button"
-          className="rd-end-early"
-          onClick={onEndEarly}
-        >
-          End early
         </button>
       )}
       <div className="rd-title">{workout.name}</div>
@@ -474,6 +464,18 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
             </div>
           ) : (
             <div className="rd-timeline">
+              {/* The PM5 cannot pause a workout, so there is a stop and no
+                  play/pause. Nothing to stop until the row has begun. */}
+              <button
+                type="button"
+                className="rd-stop"
+                aria-label="End workout early"
+                title="End workout early"
+                onClick={onEndEarly}
+                disabled={elapsed <= 0}
+              >
+                <span className="rd-stop-icon" aria-hidden="true" />
+              </button>
               <span className="rd-time" aria-label="Time rowed">{formatDuration(elapsed)}</span>
               <div className="rd-progress-bar">
                 <div

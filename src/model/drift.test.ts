@@ -39,21 +39,21 @@ describe('liveDrift', () => {
     expect(liveDrift(samples(900, () => 0)).state).toBe('no-hr')
   })
 
-  it('stays in settling for the first 10 minutes', () => {
-    expect(liveDrift(samples(590, () => 140)).state).toBe('settling')
+  it('stays in settling for the first 20 minutes', () => {
+    expect(liveDrift(samples(1190, () => 140)).state).toBe('settling')
   })
 
   it('is ok when heart rate holds near the baseline', () => {
-    const d = liveDrift(samples(1800, () => 140))
+    const d = liveDrift(samples(2400, () => 140))
     expect(d.state).toBe('ok')
     if (d.state === 'ok') expect(d.deltaBeats).toBeCloseTo(0, 5)
   })
 
-  // 140 through minute 10, then climbing 1 bpm a minute.
-  const climbing = (t: number) => (t < 600 ? 140 : 140 + (t - 600) / 60)
+  // 140 through minute 20, then climbing 1 bpm a minute.
+  const climbing = (t: number) => (t < 1200 ? 140 : 140 + (t - 1200) / 60)
 
   it('warns once heart rate is more than 5% over the baseline', () => {
-    const d = liveDrift(samples(1200, climbing))
+    const d = liveDrift(samples(1800, climbing))
     expect(d.state).toBe('warn')
     if (d.state === 'warn') {
       expect(d.baseline).toBeCloseTo(140, 5)
@@ -62,30 +62,30 @@ describe('liveDrift', () => {
   })
 
   it('keeps warning while heart rate is still climbing', () => {
-    expect(liveDrift(samples(2400, climbing)).state).toBe('warn')
+    expect(liveDrift(samples(3000, climbing)).state).toBe('warn')
   })
 
-  it('stops warning once the higher heart rate has been level for 10 minutes', () => {
-    // Climbs 12 bpm between minutes 10 and 22, then holds.
+  it('stops warning once the higher heart rate has been level for 20 minutes', () => {
+    // Climbs 12 bpm between minutes 20 and 32, then holds.
     const plateau = (t: number) => Math.min(climbing(t), 152)
-    expect(liveDrift(samples(1500, plateau)).state).toBe('warn')
-    const d = liveDrift(samples(2400, plateau))
+    expect(liveDrift(samples(2100, plateau)).state).toBe('warn')
+    const d = liveDrift(samples(3300, plateau))
     expect(d.state).toBe('level')
     if (d.state === 'level') expect(d.deltaBeats).toBeCloseTo(12, 5)
   })
 
   it('warns again if a level heart rate starts to climb', () => {
-    const again = (t: number) => (t < 2400 ? Math.min(climbing(t), 152) : 152 + (t - 2400) / 60)
-    expect(liveDrift(samples(3000, again)).state).toBe('warn')
+    const again = (t: number) => (t < 3300 ? Math.min(climbing(t), 152) : 152 + (t - 3300) / 60)
+    expect(liveDrift(samples(3900, again)).state).toBe('warn')
   })
 
-  it('does not judge drift for 15 minutes after heart rate jumps', () => {
+  it('does not judge drift for 20 minutes after heart rate jumps', () => {
     // 125 to 145 between one stroke and the next, as a wrist sensor can do.
-    const step = (t: number) => (t < 1000 ? 125 : 145)
-    expect(hrJumps(samples(1800, step))).toHaveLength(1)
-    expect(liveDrift(samples(1300, step)).state).toBe('erratic')
-    expect(liveDrift(samples(1890, step)).state).toBe('erratic')
-    expect(liveDrift(samples(1950, step)).state).toBe('level')
+    const step = (t: number) => (t < 1500 ? 125 : 145)
+    expect(hrJumps(samples(2400, step))).toHaveLength(1)
+    expect(liveDrift(samples(1800, step)).state).toBe('erratic')
+    expect(liveDrift(samples(2690, step)).state).toBe('erratic')
+    expect(liveDrift(samples(2760, step)).state).toBe('level')
   })
 
   it('does not call a single stray reading or a steady climb a jump', () => {
@@ -94,7 +94,16 @@ describe('liveDrift', () => {
   })
 
   it('does not warn at a 4% rise', () => {
-    expect(liveDrift(samples(1800, (t) => (t < 600 ? 150 : 156))).state).toBe('ok')
+    expect(liveDrift(samples(2400, (t) => (t < 1200 ? 150 : 156))).state).toBe('ok')
+  })
+
+  it('does not warn for a reading that only brushes the 5% line', () => {
+    // Level at 147.5 (5.4% up) for a minute in every five, 146 (4.3%) otherwise,
+    // on top of a climb that would otherwise count as rising.
+    const brushing = (t: number) => (t < 1200 ? 140 : t % 300 < 60 ? 147.5 : 146) + (t > 1200 ? (t - 1200) / 2000 : 0)
+    for (let end = 1500; end <= 2400; end += 15) {
+      expect(liveDrift(samples(end, brushing)).state).not.toBe('warn')
+    }
   })
 })
 
@@ -128,8 +137,8 @@ describe('rowDrift', () => {
     expect(d.qualifies && d.verdict).toBe('steady')
   })
 
-  it('ignores the first 5 minutes while heart rate climbs', () => {
-    const d = rowDrift(piece(3600, (t) => (t < 300 ? 100 : 140)))
+  it('ignores the first 15 minutes while heart rate climbs', () => {
+    const d = rowDrift(piece(3600, (t) => (t < 900 ? 100 : 140)))
     expect(d.qualifies && d.driftPct).toBeCloseTo(0, 5)
   })
 
@@ -142,7 +151,8 @@ describe('rowDrift', () => {
   })
 
   it('calls a large rise high', () => {
-    // Linear 140 → 160 from minute 5 to the end: halves average 145 and 155.
+    // Linear 140 → 160 from minute 5 to the end: past the warm-up, the halves
+    // average about 148 and 156.
     const d = rowDrift(piece(3600, (t) => 140 + (20 * Math.max(0, t - 300)) / 3300))
     expect(d.qualifies).toBe(true)
     if (d.qualifies) {
@@ -197,7 +207,7 @@ describe('sessions', () => {
     const s = sessionStrokes(threeByThirty(() => 140), [0, 1, 2])
     expect(s[s.length - 1].t).toBe(5400)
     expect(s[s.length - 1].meters).toBeCloseTo((5400 - 3 * 3) * 3.5, 6) // each interval is measured from its first stroke
-    expect(s.filter((x) => x.unsettled)).toHaveLength(2 * 39)
+    expect(s.filter((x) => x.unsettled)).toHaveLength(2 * 99)
   })
 
   it('reads 3 x 30 min as one 90-minute session after the row', () => {
@@ -212,6 +222,33 @@ describe('sessions', () => {
     const d = workoutDrift(threeByThirty(() => 140), workout)
     expect(d.qualifies).toBe(true)
     if (d.qualifies) expect(d.driftPct).toBeCloseTo(0, 6)
+  })
+
+  it('does not read a slow warm-up and the climb back after each rest as drift', () => {
+    // The shape of a real 4 x 20 min UT2 row with 1-minute rests: 20 minutes
+    // to warm up from 92 to 117, then level within a few beats for an hour,
+    // each interval starting 12 bpm down and taking over 5 minutes to come back.
+    const level = [117, 122, 124, 125]
+    const strokes = [0, 1, 2, 3].flatMap((idx) => {
+      const out = []
+      for (let e = 3; e <= 1200; e += 3) {
+        const hr =
+          idx === 0
+            ? 92 + 25 * (1 - Math.exp(-e / 250))
+            : level[idx] - 12 * Math.exp(-e / 200)
+        out.push({ intervalIndex: idx, elapsedSeconds: e, distanceMeters: e * 3.4, heartRate: Math.round(hr) })
+      }
+      return out
+    })
+    const plan = [iv('UT2', 60), iv('UT2', 60), iv('UT2', 60), iv('UT2', 0)]
+    for (let n = 20; n <= strokes.length; n += 5) {
+      const upTo = strokes.slice(0, n)
+      const idx = upTo[upTo.length - 1].intervalIndex
+      const d = liveDrift(sessionStrokes(upTo, [0, 1, 2, 3].filter((i) => i <= idx)))
+      expect(d.state).not.toBe('warn')
+    }
+    const d = workoutDrift(strokes, plan)
+    expect(d.qualifies && d.verdict).toBe('steady')
   })
 
   it('carries the live baseline across rests', () => {

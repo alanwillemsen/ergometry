@@ -21,26 +21,37 @@ export interface HrSample {
   unsettled?: boolean
 }
 
-// Heart rate takes a few minutes to settle after the start, so the opening
-// minutes are left out of every comparison.
-export const DRIFT_SETTLE_SECONDS = 300
-// After a rest inside a session, heart rate has dropped and needs a shorter
-// time to climb back; those strokes are left out too.
-export const DRIFT_RESETTLE_SECONDS = 120
+// Heart rate is still warming up for a good while after the start, more so
+// at an easy pace, so the opening of a session is left out of every
+// comparison. 15 minutes is the warm-up the usual heart-rate drift test asks
+// for before its hour of steady work. Five was too short: on a real 4 x 20
+// min UT2 row heart rate was 108 over minutes 5 to 10, 117 by minute 20 and
+// then held within a few beats for an hour, and the whole warm-up was being
+// read as drift.
+export const DRIFT_SETTLE_SECONDS = 900
+// After a rest inside a session, heart rate has dropped and needs time to
+// climb back; those strokes are left out too. On the same row it was still
+// 2 to 4 bpm short of its level three minutes after a one-minute rest, and
+// back within a beat or two by five.
+export const DRIFT_RESETTLE_SECONDS = 300
 // A rest longer than this ends the session: the rower has recovered too much
 // for the next interval to be compared with the last.
 export const SESSION_MAX_REST_SECONDS = 300
-// Live baseline: the rower's average heart rate over minutes 5 to 10.
-export const DRIFT_BASELINE_END_SECONDS = 600
+// Live baseline: the rower's average heart rate over minutes 15 to 20.
+export const DRIFT_BASELINE_END_SECONDS = 1200
 // Live reading: average over the latest 90 s, not a single sample.
 export const DRIFT_WINDOW_SECONDS = 90
 // Percent rise over the baseline heart rate that triggers the live warning.
 export const DRIFT_WARN_PCT = 5
 // The warning is for heart rate that is still climbing. Once it is above the
-// baseline it is compared with itself 10 minutes earlier (two 5-minute
-// averages); a rise smaller than this percent of the baseline counts as level.
-export const DRIFT_TREND_WINDOW_SECONDS = 300
-export const DRIFT_TREND_GAP_SECONDS = 600
+// baseline, a straight line is fitted to the last 20 minutes of settled
+// readings; a slope under this percent of the baseline per 10 minutes counts
+// as level. A fitted line, not one stretch against another: the difference
+// of two 5-minute averages moved by a couple of beats whenever one of them
+// sat next to a rest.
+export const DRIFT_TREND_WINDOW_SECONDS = 1200
+// The fit needs readings spread over at least this long to mean anything.
+export const DRIFT_TREND_MIN_SPAN_SECONDS = 480
 export const DRIFT_RISING_PCT = 1.5
 // A real heart does not move this many beats inside 15 seconds at a steady
 // split. Steps like that come from the sensor (wrist watches are prone to
@@ -48,16 +59,16 @@ export const DRIFT_RISING_PCT = 1.5
 // around them cannot be used to judge drift.
 export const HR_JUMP_BEATS = 10
 export const HR_JUMP_WINDOW_SECONDS = 15
-// How long after a jump the live reading stays unjudged: long enough for both
-// trend windows to be clear of it.
-export const HR_JUMP_MEMORY_SECONDS = 900
+// How long after a jump the live reading stays unjudged: long enough for the
+// trend window to be clear of it.
+export const HR_JUMP_MEMORY_SECONDS = 1200
 // After the row, this many jumps in a session rule out a drift verdict.
 export const ROW_DRIFT_MAX_JUMPS = 2
 
 export type LiveDrift =
   | { state: 'no-hr' }
   | { state: 'settling'; hr: number }
-  /** Heart rate jumped in the last 15 minutes; drift is not judged. */
+  /** Heart rate jumped in the last 20 minutes; drift is not judged. */
   | { state: 'erratic'; hr: number }
   | {
       /** `level`: above the baseline but no longer climbing. */
@@ -71,6 +82,18 @@ export type LiveDrift =
     }
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+// Least-squares slope of heart rate against time, in beats per second.
+function slope(samples: ReadonlyArray<HrSample>): number {
+  const t0 = mean(samples.map((s) => s.t))
+  const h0 = mean(samples.map((s) => s.hr))
+  let num = 0
+  let den = 0
+  for (const s of samples) {
+    num += (s.t - t0) * (s.hr - h0)
+    den += (s.t - t0) ** 2
+  }
+  return den > 0 ? num / den : 0
+}
 const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b)
   return s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2
@@ -100,8 +123,24 @@ export function hrJumps(samples: ReadonlyArray<HrSample>): number[] {
   return out
 }
 
+// The warning has to have held this long before it is shown. A reading that
+// sits on the 5% line crosses it back and forth, and a single stray reading
+// right after a rest can cross it alone; neither is worth a warning.
+export const DRIFT_WARN_HOLD_SECONDS = 120
+
 export function liveDrift(samples: HrSample[]): LiveDrift {
   const valid = samples.filter((s) => s.hr > 0)
+  const d = driftAt(valid)
+  if (d.state !== 'warn') return d
+  const now = valid[valid.length - 1].t
+  for (let back = 30; back <= DRIFT_WARN_HOLD_SECONDS; back += 30) {
+    if (driftAt(valid.filter((s) => s.t <= now - back)).state !== 'warn') return { ...d, state: 'level' }
+  }
+  return d
+}
+
+// The reading from these samples alone, with no memory of earlier readings.
+function driftAt(valid: HrSample[]): LiveDrift {
   if (valid.length === 0) return { state: 'no-hr' }
   const last = valid[valid.length - 1]
   const now = last.t
@@ -126,17 +165,14 @@ export function liveDrift(samples: HrSample[]): LiveDrift {
   const deltaBeats = hr - baseline
   const pct = (deltaBeats / baseline) * 100
   if (pct <= DRIFT_WARN_PCT) return { state: 'ok', hr, baseline, deltaBeats, pct }
-  // Above the baseline. Still climbing, or has it levelled off? Compare the
-  // last 5 minutes with the 5 minutes that ended 5 minutes ago. Until there
-  // is enough settled rowing behind us for that, assume it is still climbing.
-  const settled = valid.filter((s) => !s.unsettled)
-  const earlierFrom = now - DRIFT_TREND_GAP_SECONDS - DRIFT_TREND_WINDOW_SECONDS
-  const earlier = settled
-    .filter((s) => s.t > earlierFrom && s.t <= now - DRIFT_TREND_GAP_SECONDS)
-    .map((s) => s.hr)
-  const latest = settled.filter((s) => s.t > now - DRIFT_TREND_WINDOW_SECONDS).map((s) => s.hr)
-  const judged = earlierFrom >= DRIFT_SETTLE_SECONDS && earlier.length >= 2 && latest.length >= 2
-  const rising = !judged || ((mean(latest) - mean(earlier)) / baseline) * 100 > DRIFT_RISING_PCT
+  // Above the baseline. Still climbing, or has it levelled off? Until there
+  // is enough settled rowing to fit a line to, assume it is still climbing.
+  const trend = valid.filter(
+    (s) => !s.unsettled && s.t >= DRIFT_SETTLE_SECONDS && s.t > now - DRIFT_TREND_WINDOW_SECONDS,
+  )
+  const judged =
+    trend.length >= 3 && trend[trend.length - 1].t - trend[0].t >= DRIFT_TREND_MIN_SPAN_SECONDS
+  const rising = !judged || ((slope(trend) * 600) / baseline) * 100 > DRIFT_RISING_PCT
   return { state: rising ? 'warn' : 'level', hr, baseline, deltaBeats, pct }
 }
 

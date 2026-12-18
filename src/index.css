@@ -1443,22 +1443,24 @@ code {
   z-index: 2;
 }
 .rd-enter-fs:hover { background: rgba(255, 255, 255, 0.15); color: #fff; }
-.rd-end-early {
-  position: absolute;
-  bottom: 10px;
-  left: 12px;
+/* Stop, at the left of the timeline as on a video player. */
+.rd-stop {
+  flex: none;
+  width: 9vh;
+  height: 9vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: transparent;
-  color: #666;
-  border: none;
-  font-family: var(--mono);
-  font-size: 0.875rem;
-  padding: 6px 10px;
+  border: 2px solid #555;
+  border-radius: 50%;
+  padding: 0;
   cursor: pointer;
-  z-index: 2;
-  text-decoration: underline;
-  text-underline-offset: 3px;
 }
-.rd-end-early:hover { color: #aaa; }
+.rd-stop-icon { width: 3.2vh; height: 3.2vh; border-radius: 0.4vh; background: #aaa; }
+.rd-stop:hover:not(:disabled) { border-color: #999; }
+.rd-stop:hover:not(:disabled) .rd-stop-icon { background: #fff; }
+.rd-stop:disabled { opacity: 0.3; cursor: default; }
 .rd-title {
   position: absolute;
   top: 10px;
@@ -1614,18 +1616,20 @@ code {
 }
 .rd-time {
   font-family: var(--mono);
-  font-size: 4.5vh;
+  font-size: 10vh;
+  font-weight: 600;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: #bbb;
+  color: #fff;
   white-space: nowrap;
 }
-.rd-time-left { color: #888; }
+.rd-time-left { color: #ccc; }
 .rd-progress-bar {
   flex: 1;
   position: relative;
-  height: 2.5vh;
+  height: 4vh;
   background: #1a1a1a;
-  border-radius: 1.25vh;
+  border-radius: 2vh;
   overflow: hidden;
 }
 /* Rest on the timeline: dim while still to come, bright once taken. */
