@@ -150,6 +150,11 @@ function Sliders({ p2k, peak, rate, hasProfile }: { p2k: number; peak: number; r
         different ways.
       </p>
       <p>
+        These equations show what is mechanically possible, not what it costs you. At the same split, a different
+        rate or drag can feel different and shift your heart rate by a few beats, but the effect is small and
+        varies between rowers.
+      </p>
+      <p>
         The monitor only sees work: how hard you pull, how far, and how often.
       </p>
       <p className="stroke-equation">watts = force (N) × length (cm) × rate (spm) ÷ 6000</p>
