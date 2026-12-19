@@ -11,7 +11,7 @@ import { buildUploadPayload, normalizeWeightClass } from './concept2/upload'
 import type { Concept2User } from './concept2/types'
 import { isConcept2Configured } from './concept2/config'
 import type { Workout } from '../model/workouts'
-import type { PM5SplitRecord, PM5StrokeRecord, PM5Telemetry } from './pm5'
+import type { PM5SplitRecord, PM5StrokeRecord, PM5Telemetry, PM5WorkoutSummary } from './pm5'
 
 export type Concept2Status =
   | 'unconfigured'   // env vars missing
@@ -33,6 +33,7 @@ export interface Concept2State {
     telemetry: PM5Telemetry
     strokes?: PM5StrokeRecord[]
     splits?: PM5SplitRecord[]
+    summary?: PM5WorkoutSummary | null
   }) => Promise<void>
   resetUploadState: () => void
 }
@@ -88,6 +89,7 @@ export function useConcept2(): Concept2State {
     telemetry: PM5Telemetry
     strokes?: PM5StrokeRecord[]
     splits?: PM5SplitRecord[]
+    summary?: PM5WorkoutSummary | null
   }) => {
     setStatus('uploading')
     setError(null)

@@ -349,19 +349,6 @@ code {
   flex-direction: column;
   gap: 8px;
 }
-.insight-toggle {
-  background: none;
-  border: 0;
-  color: var(--accent);
-  cursor: pointer;
-  font-size: 0.875rem;
-  padding: 4px 0;
-  text-align: left;
-  align-self: flex-start;
-}
-.insight-toggle:hover {
-  text-decoration: underline;
-}
 .insight {
   display: flex;
   flex-direction: column;
@@ -386,6 +373,11 @@ code {
 .insight-note {
   color: var(--text);
   font-size: 0.875rem;
+}
+.insight-why {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--text);
 }
 .insight-source {
   margin: 4px 0 0;
@@ -1959,6 +1951,41 @@ code {
 .test-predictions td { font-family: var(--mono); }
 .test-predictions .zone-table tr th { padding-left: 8px; }
 
+/* Stroke trade-offs: sliders inside "How it works". */
+/* Its own box under How it works, sharing that box's look. */
+.stroke-tradeoffs { margin-top: 8px; }
+.stroke-body { display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
+.stroke-body p { margin: 0; }
+.stroke-equation { font-family: var(--mono); font-size: 0.8125rem; color: var(--text-h); background: var(--code-bg); border-radius: 6px; padding: 6px 10px; }
+.stroke-rows { display: flex; flex-direction: column; gap: 2px; }
+.stroke-row { padding: 5px 6px; border-radius: 6px; }
+.stroke-row.is-blocked { animation: stroke-blocked 0.7s ease; }
+@keyframes stroke-blocked {
+  0% { background: color-mix(in srgb, var(--error) 22%, transparent); }
+  100% { background: transparent; }
+}
+.stroke-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-bottom: 2px; }
+.stroke-row-top label { font-weight: 600; color: var(--text-h); }
+.stroke-row.is-locked label, .stroke-row.is-locked input { opacity: 0.55; }
+.stroke-value { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-h); }
+.stroke-row input[type='range'] { display: block; width: 100%; margin: 0; cursor: pointer; accent-color: var(--accent); }
+.stroke-row input[type='range']:disabled { cursor: not-allowed; }
+.stroke-lock {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0; line-height: 0; cursor: pointer;
+  background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px;
+}
+.stroke-lock:hover { border-color: var(--accent-border); color: var(--text-h); }
+.stroke-lock.is-locked { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.stroke-block { color: var(--error); font-size: 0.8125rem; min-height: 1.5em; }
+.stroke-meters { display: flex; flex-direction: column; gap: 10px; background: var(--accent-bg); border-radius: 8px; padding: 10px 12px; }
+.stroke-meter-top { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.stroke-meter-top > span:first-child { font-weight: 600; color: var(--text-h); }
+.stroke-bar { position: relative; height: 8px; margin: 5px 0; background: var(--border); border-radius: 4px; }
+.stroke-bar-fill { height: 100%; background: var(--accent); border-radius: 4px; }
+.stroke-bar.at-limit .stroke-bar-fill { background: var(--error); }
+.stroke-meter-note { font-size: 0.8125rem; line-height: 1.4; }
+
 /* Glossary: a second expander inside "How it works". */
 .glossary { margin: 8px 0; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .glossary > summary { cursor: pointer; color: var(--text-h); font-weight: 500; }
@@ -1996,3 +2023,199 @@ code {
 .leave-prompt-save:disabled { opacity: 0.5; cursor: default; }
 
 .zone-reset { align-self: flex-start; }
+
+/* ── Training review ───────────────────────────────────────────────────────── */
+.review { display: flex; flex-direction: column; gap: 10px; }
+.review h3 { margin: 14px 0 0; font-size: 0.875rem; color: var(--text-h); }
+.review-period {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  font-size: 0.875rem; color: var(--text-h); font-weight: 600;
+}
+.review-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 0; }
+.review-tiles > div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.review-tiles dt { font-size: 0.75rem; color: var(--text); }
+.review-tiles dd { margin: 2px 0 0; font-size: 1.125rem; font-weight: 600; color: var(--text-h); white-space: nowrap; }
+
+.review-flags { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.review-flags li {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 12px; border-left: 3px solid var(--zone-an);
+  background: var(--accent-bg); border-radius: 0 6px 6px 0; font-size: 0.8125rem; line-height: 1.4;
+}
+.review-flags strong { color: var(--text-h); font-size: 0.875rem; }
+
+/* Stacked time-in-zone bar. Segments are separated by a 2px gap of surface. */
+.review-bar { display: flex; gap: 2px; height: 18px; min-width: 0; }
+.review-seg { display: block; height: 100%; min-width: 2px; border-radius: 3px; }
+.review-seg-ut2 { background: var(--zone-ut2); }
+.review-seg-ut1 { background: var(--zone-ut1); }
+.review-seg-at { background: var(--zone-at); }
+.review-seg-tr { background: var(--zone-tr); }
+.review-seg-an { background: var(--zone-an); }
+.review-seg-other { background: color-mix(in srgb, var(--text) 45%, transparent); }
+.review-compare { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; font-size: 0.8125rem; }
+.review-compare-you { color: var(--text-h); font-weight: 600; }
+.review-compare-head { grid-column: 1 / -1; margin-top: 4px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.review-term {
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit;
+  letter-spacing: inherit; text-transform: inherit; cursor: pointer;
+  text-decoration: underline dotted; text-underline-offset: 3px;
+}
+.review-term:hover { color: var(--text-h); text-decoration-style: solid; }
+.review-about { max-width: 440px; font: 400 0.875rem/1.45 var(--sans); color: var(--text); white-space: normal; text-transform: none; letter-spacing: normal; text-align: left; }
+.review-about p { margin: 0 0 10px; line-height: 1.45; }
+.review-about .review-about-length { margin-bottom: 8px; font-size: 0.8125rem; }
+.review-about .view-secondary-btn { width: 100%; padding: 10px 12px; }
+.review-range { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
+.review-range-field {
+  flex: 1 1 8rem; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: none; color: var(--text); font: 0.75rem var(--sans); cursor: pointer; text-align: left;
+}
+.review-range-field strong { font-size: 0.9375rem; color: var(--text-h); font-weight: 600; }
+.review-range-field.is-next { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.review-range-arrow { align-self: center; color: var(--text); }
+.review-range-count { align-self: center; font-size: 0.875rem; color: var(--text-h); font-weight: 600; white-space: nowrap; min-width: 4rem; text-align: right; }
+.review-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-preset {
+  padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px;
+  background: none; color: var(--text); font: 500 0.8125rem var(--sans); cursor: pointer;
+}
+.review-preset.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.review-zones thead th.review-target-head.review-target-head.review-target-head { text-align: center; border-bottom: 0; padding-bottom: 0; }
+.review-zones abbr { text-decoration: none; }
+/* The A, T and R headings sit over right-aligned figures. The first of them is the
+   first cell of its own header row, which the rule above leaves out. */
+.review-zones thead tr + tr th { text-align: right; }
+.review-zones .review-you { color: var(--text-h); font-weight: 600; }
+.review-details p { margin: 6px 0 0; line-height: 1.45; }
+.review-verdict { margin: 0; font-size: 0.875rem; color: var(--text-h); font-weight: 600; }
+.review-key {
+  display: inline-block; width: 12px; height: 12px; border-radius: 3px;
+  margin-right: 8px; vertical-align: -1px;
+}
+.review-zones td:nth-child(n+3), .review-zones thead th:not(:first-child):not(.review-split), .review-zones tfoot td { text-align: right; font-variant-numeric: tabular-nums; }
+.review .zone-table tbody th { padding-left: 8px; font-weight: 600; }
+.review-zones tfoot th, .review-zones tfoot td { border-bottom: 0; font-weight: 600; color: var(--text-h); }
+
+.review-earlier { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 0.8125rem; }
+.review-earlier select {
+  padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-bg); color: var(--text-h); font: 500 0.8125rem var(--sans);
+}
+@media (max-width: 600px) { .review-earlier select { font-size: 16px; } }
+.review-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 0; user-select: none; -webkit-user-select: none; }
+.review-weekday { font-size: 0.75rem; color: var(--text); text-align: center; }
+.review-month {
+  grid-column: 1 / -1; margin-top: 8px; font-size: 0.75rem; font-weight: 600;
+  letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-h);
+}
+/* Each day sits in a cell. The cells of the chosen days carry a thin frame
+   along their top and bottom that joins up, closed at the first and last day,
+   so the choice reads as one outlined run. Same weight as the From field. */
+.review-cell { display: flex; padding: 2px; border: 2px solid transparent; }
+.review-cell.is-in { border-top-color: var(--accent); border-bottom-color: var(--accent); }
+.review-cell.is-start { border-left-color: var(--accent); border-top-left-radius: 9px; border-bottom-left-radius: 9px; }
+.review-cell.is-end { border-right-color: var(--accent); border-top-right-radius: 9px; border-bottom-right-radius: 9px; }
+.review-day {
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px; flex: 1; min-width: 0;
+  padding: 6px 8px; min-height: 5rem; box-sizing: border-box; text-align: left;
+  border: 1px solid var(--border); border-radius: 6px; font-size: 0.75rem; color: var(--text);
+  /* The kind's tint, over the panel colour so the band does not show through. */
+  background: linear-gradient(var(--tint, transparent), var(--tint, transparent)), var(--panel-bg);
+}
+.review-day-later { border-style: dashed; opacity: 0.5; }
+button.review-day { font-family: var(--sans); cursor: pointer; transition: opacity 0.1s; }
+button.review-day:hover { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+.review-day.is-out { opacity: 0.4; }
+.review-day.is-out.is-preview { opacity: 0.85; outline: 2px dashed var(--accent); outline-offset: -2px; }
+.review-day-num { font-variant-numeric: tabular-nums; }
+.review-day-top { display: flex; align-items: baseline; justify-content: space-between; }
+.review-day-what { font-size: 0.75rem; color: var(--text-h); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+/* A day's time in zone: the same colours as the big bars, on a strip of panel colour so they read on any tint. */
+.review-day-zones { display: flex; gap: 1px; height: 5px; margin-top: auto; padding: 1px; border-radius: 3px; background: var(--panel-bg); }
+.review-day-zones > span { height: 100%; min-width: 1px; border-radius: 1px; }
+.review-day-mark { font-weight: 700; color: var(--text-h); font-size: 0.8125rem; }
+.review-day-easy { --tint: color-mix(in srgb, var(--zone-ut2) 30%, transparent); }
+.review-day-threshold { --tint: color-mix(in srgb, var(--zone-at) 50%, transparent); }
+.review-day-high { --tint: color-mix(in srgb, var(--zone-an) 62%, transparent); }
+.review-day-unzoned { --tint: color-mix(in srgb, var(--text) 18%, transparent); }
+.review-day-easy, .review-day-threshold, .review-day-high, .review-day-unzoned { border-color: transparent; }
+.review-day-easy .review-day-num, .review-day-threshold .review-day-num,
+.review-day-high .review-day-num, .review-day-unzoned .review-day-num { color: var(--text-h); }
+.review-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0; font-size: 0.8125rem; color: var(--text); }
+.review-legend .review-key {
+  background: var(--tint);
+  width: 18px; height: 18px; line-height: 18px; text-align: center; vertical-align: middle;
+  font-size: 0.75rem; font-weight: 700; color: var(--text-h); margin-right: 6px;
+}
+
+.review-research td, .review-research th { vertical-align: top; }
+.review-research tbody th { white-space: normal; }
+.review-research td:nth-child(2) { color: var(--text-h); }
+.review-refs { margin: 0; padding-left: 1.25rem; font-size: 0.75rem; color: var(--text); line-height: 1.5; }
+.review-details { font-size: 0.8125rem; }
+.review-details summary { cursor: pointer; color: var(--text-h); font-weight: 600; padding: 4px 0; }
+.review-details ul { margin: 6px 0 0; padding-left: 1.25rem; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.review-details strong { color: var(--text-h); }
+.review-sessions { font-size: 0.75rem; margin-top: 6px; }
+/* Nine columns: nothing wraps, headings sit on one line above left-aligned
+   cells, and the table scrolls sideways when the panel is narrower than it. */
+.review-sessions th, .review-sessions td { white-space: nowrap; padding: 6px 4px; text-align: left; vertical-align: baseline; }
+/* Headings start where their cells start: the shared table style indents
+   header cells, which put every heading to the right of its column. */
+.review .review-sessions thead th { padding-left: 4px; letter-spacing: 0.02em; }
+.review .review-zones thead th { padding-left: 8px; }
+.review-sessions td { font-variant-numeric: tabular-nums; }
+.review-details { overflow-x: auto; }
+
+@media (max-width: 600px) {
+  .review-tiles { grid-template-columns: repeat(2, 1fr); }
+  .review-zones .review-split { display: none; }
+  .review-day { padding: 4px 4px; min-height: 4.5rem; }
+  .review-day-km { display: none; }
+  .review-cell { padding: 1px; }
+  .review-zones { font-size: 0.75rem; }
+  .review-zones th, .review-zones td { white-space: nowrap; padding: 6px 4px; }
+  .review-zones thead th:nth-child(4) { white-space: normal; }
+  /* The research table reads as a list: measure, your figure, the reference. */
+  .review-research thead { display: none; }
+  .review-research tr { display: block; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .review-research th, .review-research td { display: block; border: 0; padding: 1px 0; }
+}
+
+/* Training block targets (Profile) */
+.block-targets { margin-top: 12px; }
+.block-targets .zone-table input[type='number'] { width: 3.5rem; }
+.block-targets .zone-table tbody th { padding-left: 8px; }
+.block-targets-bad { color: var(--error); font-weight: 600; }
+.block-targets .zone-table td:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 600px) {
+  .block-targets .zone-table th, .block-targets .zone-table td { padding: 6px 3px; }
+  .block-targets .zone-table input[type='number'] { width: 2.6rem; padding-left: 2px; padding-right: 2px; }
+  .block-targets .zone-table { font-size: 0.75rem; }
+}
+
+/* Race finish drawing in the model details */
+.race-finish {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 4px 0;
+  font-family: var(--sans);
+}
+.race-finish-line { font-size: 11px; font-weight: 700; fill: #ff5722; }
+.race-finish-boat { font-size: 12px; font-weight: 700; }
+.race-finish-mark { font-size: 10px; fill: var(--text); }
+.race-finish-gap { font-size: 12px; font-weight: 700; fill: var(--text-h); }
+.race-finish-rule, .race-finish-rule line { stroke: var(--text); stroke-width: 1; }
+.race-finish-grid { stroke-dasharray: 2 3; opacity: 0.5; }
+.race-finish-lane { fill: var(--text-h); }
+.race-finish-held { fill: #b9dcf7; }
+.race-finish-faded { fill: #d9d9d9; }
+.race-finish-split { font: 700 13px var(--mono); fill: #1a2b3c; }
+.race-finish-empty { stroke: #ff5722; stroke-width: 3; }
+.race-finish-empty-label { font-size: 11px; font-weight: 700; fill: #ff5722; }
+
+/* Profile: the 2K race rate. */
+.rate-hints { margin-top: 16px; }

@@ -50,13 +50,29 @@ export interface Concept2StrokeRecord {
 
 // Per-interval entry. distance is meters; time + rest_time are tenths of a
 // second to match the top-level units. stroke_rate is average SPM.
+//
+// The Logbook documents `type` and `rest_time` as required on an interval.
+// Every number must be a whole number: a decimal fails the whole upload.
 export interface Concept2IntervalRecord {
+  type?: 'time' | 'distance'
   distance?: number
   time?: number
   stroke_rate?: number
+  calories_total?: number
   rest_time?: number
   rest_distance?: number
-  heart_rate?: { average?: number }
+  heart_rate?: Concept2HeartRate
+}
+
+// Beats per minute. `rest` is only meaningful on an interval, `recovery` on
+// the whole result.
+export interface Concept2HeartRate {
+  average?: number
+  min?: number
+  max?: number
+  ending?: number
+  rest?: number
+  recovery?: number
 }
 
 export interface Concept2ResultPayload {
@@ -70,6 +86,15 @@ export interface Concept2ResultPayload {
   // Free-form text shown alongside the result on the Logbook page. We use it
   // to carry the workout's name so the user can identify their saved workout.
   comments?: string
+  // Whole-workout summary, as the monitor reports it. All optional; the
+  // Logbook (and ErgData) show blanks or zeros for the ones left out.
+  stroke_rate?: number       // average strokes per minute
+  stroke_count?: number
+  calories_total?: number
+  drag_factor?: number       // average, the Logbook takes it per result only
+  heart_rate?: Concept2HeartRate
+  rest_time?: number         // tenths of a second, interval workouts only
+  rest_distance?: number     // meters, interval workouts only
   // Per-interval breakdown — populates the Logbook intervals table.
   workout?: {
     intervals?: Concept2IntervalRecord[]

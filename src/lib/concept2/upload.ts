@@ -1,6 +1,7 @@
 import type { Workout } from '../../model/workouts'
-import type { PM5Telemetry, PM5SplitRecord, PM5StrokeRecord } from '../pm5'
+import type { PM5Telemetry, PM5SplitRecord, PM5StrokeRecord, PM5WorkoutSummary } from '../pm5'
 import type {
+  Concept2HeartRate,
   Concept2IntervalRecord,
   Concept2ResultPayload,
   Concept2StrokeRecord,
@@ -72,6 +73,8 @@ export interface BuildUploadArgs {
   // pace graph and intervals table (ErgData-parity view).
   strokes?: PM5StrokeRecord[]
   splits?: PM5SplitRecord[]
+  // The PM5's own end-of-workout figures (0x0039 / 0x003A), when they arrived.
+  summary?: PM5WorkoutSummary | null
   completedAt?: Date
 }
 
@@ -105,9 +108,9 @@ function strokeToPayload(s: PM5StrokeRecord, i: number, all: PM5StrokeRecord[]):
   }
 }
 
-// Derive avg SPM from per-stroke records instead of trusting 0x0037's
-// avgStrokeRate field — the PM we tested against reported 0 there for every
-// split, so the Logbook S/M column was always blank.
+// Average rate of an interval from the strokes captured in it: the fallback
+// when the PM5's own interval average (0x0038) did not arrive. It reads a
+// little low, since strokes the capture drops are not counted.
 // Strokes carry the intervalIndex we assigned when capturing them (bumped on
 // each per-interval reset in the stroke characteristic).
 function computeSpm(
@@ -120,18 +123,48 @@ function computeSpm(
   return Math.round((count / splitTimeSec) * 60)
 }
 
-function splitToInterval(s: PM5SplitRecord, strokeRate: number): Concept2IntervalRecord {
+// A whole number above zero, or nothing: the Logbook rejects decimals, and a
+// zero from the PM5 means "not measured", which is better left out.
+function positive(n: number | undefined): number | undefined {
+  if (n === undefined || !isFinite(n)) return undefined
+  const r = Math.round(n)
+  return r > 0 ? r : undefined
+}
+
+// Heart rates the PM5 did not measure come as 0 or 255.
+function bpm(n: number | undefined): number | undefined {
+  const r = positive(n)
+  return r !== undefined && r < 255 ? r : undefined
+}
+
+// Drops the keys with no value; nothing at all when none are left.
+function heartRate(hr: Concept2HeartRate): Concept2HeartRate | undefined {
+  const out: Concept2HeartRate = {}
+  for (const [k, v] of Object.entries(hr) as [keyof Concept2HeartRate, number | undefined][]) {
+    if (v !== undefined) out[k] = v
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function splitToInterval(
+  s: PM5SplitRecord,
+  strokeRate: number,
+  type: 'time' | 'distance',
+): Concept2IntervalRecord {
   const out: Concept2IntervalRecord = {
+    type,
     distance:    Math.max(0, Math.round(s.splitDistanceMeters)),
     time:        Math.max(0, Math.round(s.splitTimeSec * 10)),
-    stroke_rate: Math.max(0, strokeRate),
-  }
-  if (s.splitRestTimeSec > 0) {
-    out.rest_time = Math.round(s.splitRestTimeSec * 10)
+    stroke_rate: Math.max(0, Math.round(strokeRate)),
+    rest_time:   Math.max(0, Math.round(s.splitRestTimeSec * 10)),
   }
   if (s.splitRestDistanceMeters > 0) {
     out.rest_distance = Math.round(s.splitRestDistanceMeters)
   }
+  const calories = positive(s.calories)
+  if (calories !== undefined) out.calories_total = calories
+  const hr = heartRate({ average: bpm(s.workHeartRate), rest: bpm(s.restHeartRate) })
+  if (hr) out.heart_rate = hr
   return out
 }
 
@@ -153,6 +186,7 @@ export function buildUploadPayload({
   weightClass,
   strokes,
   splits,
+  summary,
   completedAt = new Date(),
 }: BuildUploadArgs): Concept2ResultPayload {
   // Prefer summing per-split totals when split data is available: the PM5's
@@ -189,16 +223,67 @@ export function buildUploadPayload({
   const name = workout.name?.trim()
   if (name) payload.comments = name
 
+  // Stroke rate per interval: the PM5's own average when it sent one, else
+  // counted from the captured strokes.
+  const rates = (splits ?? []).map((s, i) =>
+    positive(s.avgStrokeRate) ??
+    (strokes && strokes.length > 0 ? computeSpm(strokes, i, s.splitTimeSec) : 0))
+
   if (splits && splits.length > 0) {
+    const lastKind = workout.intervals[workout.intervals.length - 1]?.work.kind
     payload.workout = {
       intervals: splits.map((s, i) => {
-        const spm = strokes && strokes.length > 0
-          ? computeSpm(strokes, i, s.splitTimeSec)
-          : s.avgStrokeRate
-        return splitToInterval(s, spm)
+        const kind = workout.intervals[i]?.work.kind ?? lastKind
+        return splitToInterval(s, rates[i], kind === 'distance' ? 'distance' : 'time')
       }),
     }
+    const restTime = splits.reduce((acc, s) => acc + s.splitRestTimeSec, 0)
+    const restDistance = splits.reduce((acc, s) => acc + s.splitRestDistanceMeters, 0)
+    if (restTime > 0) payload.rest_time = Math.round(restTime * 10)
+    if (restDistance > 0) payload.rest_distance = Math.round(restDistance)
   }
+
+  // Whole-workout figures. The PM5's end-of-workout summary wins; without it
+  // they are put together from the intervals and strokes.
+  const weighted = (value: (s: PM5SplitRecord, i: number) => number | undefined) => {
+    let sum = 0, time = 0
+    ;(splits ?? []).forEach((s, i) => {
+      const v = value(s, i)
+      if (v === undefined || s.splitTimeSec <= 0) return
+      sum += v * s.splitTimeSec
+      time += s.splitTimeSec
+    })
+    return time > 0 ? sum / time : undefined
+  }
+  const strokeRate = positive(summary?.avgStrokeRate) ?? positive(weighted((_, i) => positive(rates[i])))
+  if (strokeRate !== undefined) payload.stroke_rate = strokeRate
+
+  const splitCalories = (splits ?? []).reduce((acc, s) => acc + (positive(s.calories) ?? 0), 0)
+  const calories = positive(summary?.totalCalories) ?? positive(splitCalories)
+  if (calories !== undefined) payload.calories_total = calories
+
+  const drag = positive(summary?.avgDragFactor) ?? positive(weighted(s => positive(s.avgDragFactor)))
+  if (drag !== undefined) payload.drag_factor = drag
+
+  const beats = (strokes ?? []).map(s => bpm(s.heartRate)).filter((b): b is number => b !== undefined)
+  const hr = heartRate({
+    average: bpm(summary?.avgHeartRate) ??
+      bpm(beats.length > 0 ? beats.reduce((a, b) => a + b, 0) / beats.length : undefined),
+    min: bpm(summary?.minHeartRate) ?? (beats.length > 0 ? Math.min(...beats) : undefined),
+    max: bpm(summary?.maxHeartRate) ?? (beats.length > 0 ? Math.max(...beats) : undefined),
+    ending: bpm(summary?.endingHeartRate) ?? beats[beats.length - 1],
+    recovery: bpm(summary?.recoveryHeartRate),
+  })
+  if (hr) payload.heart_rate = hr
+
+  if (strokes && strokes.length > 0) {
+    // The PM5 numbers its strokes; the capture can drop a few, so its number
+    // wins when it is the larger. The count of captured records covers
+    // firmware that leaves the field empty.
+    const counted = strokes.reduce((m, s) => Math.max(m, s.strokeCount), 0)
+    payload.stroke_count = Math.max(counted, strokes.length)
+  }
+
   if (strokes && strokes.length > 0) {
     payload.stroke_data = strokes.map(strokeToPayload)
   }

@@ -20,9 +20,14 @@ import { NAMED_TIERS, type NamedTier, type RosterRower } from './model/roster'
 import { usePM5 } from './lib/pm5State'
 import { useConcept2 } from './lib/concept2State'
 import { Concept2Link } from './components/Concept2Link'
+import { TrainingReview } from './components/TrainingReview'
+import { BlockTargets, type BlockTargetInputs } from './components/BlockTargets'
+import { DEFAULT_RACE_RATE, RACE_RATE_MAX, RACE_RATE_MIN, parseRaceRate } from './model/strokeRate'
+import { resolvePhaseTargets } from './model/review'
 import { STARTER_ID_PREFIX, STARTER_WORKOUTS } from './model/starters'
 import { TestPredictions } from './components/TestPredictions'
 import { Glossary } from './components/Glossary'
+import { StrokeTradeoffs } from './components/StrokeTradeoffs'
 import {
   loadState,
   saveState,
@@ -34,7 +39,7 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
-type Tab = 'profile' | 'workouts' | 'squad'
+type Tab = 'profile' | 'workouts' | 'review' | 'squad'
 
 // The Squad tab is switched off. Its code and any saved roster are kept, so
 // setting this to true brings it back as it was.
@@ -49,6 +54,7 @@ type ViewState =
 function routeFromPath(pathname: string): Route | null {
   if (pathname === '/profile') return 'profile'
   if (pathname === '/workouts') return 'workouts'
+  if (pathname === '/review') return 'review'
   if (pathname === '/squad') return SHOW_SQUAD ? 'squad' : 'workouts'
   // '/nerdsplanation' is the page's old address; links to it still work.
   if (pathname === '/science' || pathname === '/nerdsplanation') return 'nerd'
@@ -65,6 +71,7 @@ const DEFAULTS = {
   customRecoveryAlpha: 0,
   customPeakPowerInput: '',
   sixKInput: '',
+  raceRateInput: '',
   savedWorkouts: [] as SavedWorkout[],
 }
 
@@ -190,6 +197,7 @@ function initialState() {
     customPeakPowerInput:
       (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
+    raceRateInput: typeof src?.raceRateInput === 'string' ? src.raceRateInput : DEFAULTS.raceRateInput,
     savedWorkouts: [...savedWorkouts, ...starters],
     roster,
     zones,
@@ -220,9 +228,19 @@ function App() {
     return isFinite(t) && t > 0 ? formatSplit(t / 12) : ''
   })
 
+  // The rower's 2K race rate, against which a prescribed rate is checked.
+  const [raceRateInput, setRaceRateInput] = useState(init.raceRateInput)
+  const raceRateInvalid = raceRateInput.trim() !== '' && parseRaceRate(raceRateInput) === null
+  const raceRate = parseRaceRate(raceRateInput) ?? DEFAULT_RACE_RATE
+
   // Workouts state
   const [savedWorkouts, setSavedWorkouts] = useState<SavedWorkout[]>(init.savedWorkouts)
   const [zones, setZones] = useState(init.zones)
+  const [blockTargets, setBlockTargets] = useState<BlockTargetInputs | null>(() => {
+    const t = loadState()?.blockTargets
+    return t && typeof t === 'object' ? (t as BlockTargetInputs) : null
+  })
+  const phaseTargets = useMemo(() => resolvePhaseTargets(blockTargets), [blockTargets])
   // Squad state
   const [roster, setRoster] = useState<RosterRower[]>(init.roster)
   const [rosterDefaultTier, setRosterDefaultTier] = useState<NamedTier>(init.rosterDefaultTier)
@@ -370,16 +388,18 @@ function App() {
       customRecoveryAlpha,
       customPeakPowerInput,
       sixKInput,
+      raceRateInput,
       savedWorkouts,
       starterSeeded: true,
       zones,
+      blockTargets: blockTargets ?? undefined,
       roster,
       rosterDefaultTier,
       squadWorkoutId,
     })
   }, [
-    twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, savedWorkouts,
-    roster, rosterDefaultTier, squadWorkoutId, zones,
+    twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, raceRateInput, savedWorkouts,
+    roster, rosterDefaultTier, squadWorkoutId, zones, blockTargets,
   ])
 
   // Derived profile
@@ -481,6 +501,7 @@ function App() {
       customRecoveryAlpha,
       customPeakPowerInput,
       sixKInput,
+      ...(parseRaceRate(raceRateInput) !== null ? { raceRateInput } : {}),
       zones,
     })
     const ok = await copyToClipboard(url)
@@ -577,6 +598,7 @@ function App() {
           key={`saved-${id}`}
           mode={kind}
           fit={fit}
+          raceRate={raceRate}
           pm5={pm5}
           concept2={concept2}
           initialName={w.name}
@@ -596,6 +618,7 @@ function App() {
         key="create"
         mode="create"
         fit={fit}
+        raceRate={raceRate}
         pm5={pm5}
         concept2={concept2}
         initialName={view.name}
@@ -638,7 +661,7 @@ function App() {
           </li>}
         </ol>
         <p className="hint">
-          Targets are estimates from a critical-power model fitted to your profile. Your data stays in this browser.
+          Targets are estimates from a critical-power model fitted to your profile. They are worked out from watts alone, and assume you row at the stroke rate and technique that suit you. Your data stays in this browser.
         </p>
         <Glossary />
         <p className="hint">
@@ -652,6 +675,11 @@ function App() {
           <span className="nerd-link-hint"> the model, the maths and the references.</span>
         </p>
       </details>
+      <StrokeTradeoffs
+        p2kWatts={fit?.p2kWatts}
+        peakWatts={fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined}
+        raceRate={parseRaceRate(raceRateInput)}
+      />
 
 
       <nav className="tab-bar" role="tablist">
@@ -670,6 +698,14 @@ function App() {
           onClick={() => navigate('workouts')}
         >
           Workouts
+        </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === 'review'}
+          className={`tab-btn${activeTab === 'review' ? ' active' : ''}`}
+          onClick={() => navigate('review')}
+        >
+          Review
         </button>
         {SHOW_SQUAD && <button
           role="tab"
@@ -710,6 +746,10 @@ function App() {
 
           <fieldset className="tier-group">
             <legend>Tier</legend>
+            <p className="hint">
+              Your 2K time sets how fast you are. The tier sets how aerobic that 2K is: a more
+              aerobic tier means a faster sustainable pace.
+            </p>
             {ALL_TIERS.map((t) => (
               <label key={t} className={`tier-option ${tier === t ? 'selected' : ''}`}>
                 <input
@@ -852,8 +892,34 @@ function App() {
             </div>
           )}
 
+          <div className="rate-hints">
+            <label className="field">
+              <span>2K race stroke rate (optional)</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={raceRateInput}
+                onChange={(e) => setRaceRateInput(e.target.value)}
+                placeholder={String(DEFAULT_RACE_RATE)}
+              />
+              {raceRateInvalid ? (
+                <span className="error">
+                  Enter your average rate over a 2K, between {RACE_RATE_MIN} and {RACE_RATE_MAX} strokes per minute.
+                </span>
+              ) : (
+                <span className="hint">
+                  Your average strokes per minute in a 2K. No target depends on it: every split assumes your own
+                  choice of rate, drive length and drag factor. It is used for two things. When a workout sets a
+                  stroke rate, the work each stroke must do is compared with your 2K race stroke, and the interval is
+                  marked as a heavy stroke above 120% of it. It is also where the rate slider in the relationship section
+                  (below "How it works") starts. Leave blank to use {DEFAULT_RACE_RATE}.
+                </span>
+              )}
+            </label>
+          </div>
+
           {!profile && <p className="error">Enter a plausible 2K time (5:00–15:00).</p>}
-          {fit && <TierInsight fit={fit} sixKProvided={profile?.sixKSeconds !== undefined} />}
+          {fit && <TierInsight fit={fit} />}
           {fit && <TestPredictions fit={fit} />}
           {fit && (
             <ZoneSettings
@@ -864,6 +930,8 @@ function App() {
               onChange={setZones}
             />
           )}
+
+          <BlockTargets targets={blockTargets} onChange={setBlockTargets} />
 
           <Concept2Link concept2={concept2} />
 
@@ -889,6 +957,15 @@ function App() {
             onReorderWorkouts={handleReorderWorkouts}
             onMoveWorkoutToEdge={handleMoveWorkoutToEdge}
           />
+        </section>
+      )}
+      {activeTab === 'review' && (
+        <section className="panel">
+          <h2>Training review</h2>
+          <p className="panel-intro">
+            Your training in the Concept2 Logbook, set against the zones of your current profile. It starts with the last four weeks.
+          </p>
+          <TrainingReview fit={fit} concept2={concept2} targets={phaseTargets} />
         </section>
       )}
       {SHOW_SQUAD && activeTab === 'squad' && (

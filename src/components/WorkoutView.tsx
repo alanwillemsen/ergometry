@@ -19,6 +19,8 @@ type SubTab = 'builder' | 'pm5'
 export interface WorkoutViewProps {
   mode: WorkoutViewMode
   fit: FittedProfile | null
+  /** The rower's 2K race stroke rate, for the heavy-stroke note. Null = no note. */
+  raceRate?: number | null
   pm5: PM5State
   concept2: Concept2State
   initialName?: string
@@ -48,6 +50,7 @@ function titleFor(mode: WorkoutViewMode, name: string): string {
 export function WorkoutView({
   mode,
   fit,
+  raceRate = null,
   pm5,
   concept2,
   initialName,
@@ -229,6 +232,7 @@ export function WorkoutView({
         <div className="view-panel">
           <WorkoutBuilder
             fit={fit}
+            raceRate={raceRate}
             name={name}
             intervals={intervals}
             maxRedline={maxRedline}

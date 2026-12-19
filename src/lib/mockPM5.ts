@@ -342,6 +342,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
     // Snapshots, like the real connection: callers compare by reference.
     getStrokes: () => strokes.slice(),
     getSplits: () => splits.slice(),
+    getSummary: () => null,
     resetTelemetry: () => {
       telemetry = null
       strokes = []

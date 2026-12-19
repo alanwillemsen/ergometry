@@ -12,6 +12,8 @@ export interface PersistedState {
   customRecoveryAlpha?: number
   customPeakPowerInput?: string
   sixKInput: string
+  // Average stroke rate in a 2K race, as typed. Empty or absent = the default.
+  raceRateInput?: string
   savedWorkouts: SavedWorkout[]
   // True once this browser has been given the starter workouts (or already
   // had its own), so they are never added a second time.
@@ -23,6 +25,9 @@ export interface PersistedState {
   roster?: unknown
   rosterDefaultTier?: string
   squadWorkoutId?: string
+  // The rower's own time-in-zone targets for each training block, as typed
+  // (block → zone → percent of rowing time). Absent = the defaults.
+  blockTargets?: unknown
 }
 
 const KEY = 'key-workouts-state-v5'

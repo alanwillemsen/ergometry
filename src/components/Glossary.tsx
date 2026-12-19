@@ -38,7 +38,8 @@ const GROUPS: { title: string; terms: { term: string; zone?: string; text: strin
       { term: '3 × 30′', text: 'Three intervals of 30 minutes. ′ means minutes and ″ means seconds.' },
       { term: '@ 2:18.5', text: 'At a split of 2:18.5 per 500 m.' },
       { term: '4:00r', text: 'Four minutes of rest after the interval.' },
-      { term: 'r20', text: 'Stroke rate 20 strokes per minute. r18-20 is a range.' },
+      { term: 'r20', text: 'Stroke rate 20 strokes per minute. r18-20 is a range. A rate never changes a target split: every split assumes your own choice of rate, drive length and drag factor.' },
+      { term: 'Heavy stroke', text: 'A prescribed rate so low that each stroke must do more than 120% of the work of your 2K race stroke to hold the split. When it would take more force than one all-out stroke has, even at full reach, the note says so instead.' },
     ],
   },
   {

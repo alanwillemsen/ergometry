@@ -353,6 +353,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
       telemetry,
       strokes: conn.getStrokes(),
       splits:  conn.getSplits(),
+      summary: conn.getSummary(),
     })
   }
 

@@ -30,6 +30,8 @@ import {
 import { intervalLimits, pinFromPower, predictForFit, type IntervalLimit } from '../model/wprime'
 import type { Band, Workout, WorkoutInterval, WorkoutPrediction, ZoneCap } from '../model/workouts'
 import { intervalRate, parseRate } from '../model/workouts'
+import { HEAVY_STROKE_RATIO, strokeLoad } from '../model/strokeRate'
+import { STROKE_RANGE, bestCaseForce, limitsFromPeakPower } from '../model/strokeMechanics'
 import { RedlineChart } from './RedlineChart'
 import { PaceBar } from './PaceBar'
 import { parseTime, formatSplit, formatDuration } from '../lib/time'
@@ -192,6 +194,8 @@ export function buildWorkoutFromIntervals(
 
 export interface WorkoutBuilderProps {
   fit: FittedProfile | null
+  // The rower's 2K race stroke rate, for the heavy-stroke note. Null = no note.
+  raceRate?: number | null
   name: string
   intervals: EditableInterval[]
   maxRedline?: number
@@ -201,6 +205,7 @@ export interface WorkoutBuilderProps {
 
 export function WorkoutBuilder({
   fit,
+  raceRate = null,
   name,
   intervals,
   maxRedline: maxRedlineProp,
@@ -478,6 +483,7 @@ export function WorkoutBuilder({
                 prediction={prediction}
                 limit={limits?.[i] ?? null}
                 fit={fit}
+                raceRate={raceRate}
                 maxSplit={maxSplits?.[i] ?? null}
               />
             )
@@ -558,6 +564,7 @@ interface SortableIntervalCardProps {
   // The hardest this interval can be rowed, if known.
   limit: IntervalLimit | null
   fit: FittedProfile | null
+  raceRate: number | null
   // Fastest split still inside the zone for a UT2 / UT1 interval, else null.
   maxSplit: number | null
 }
@@ -584,6 +591,7 @@ function SortableIntervalCard({
   prediction,
   limit,
   fit,
+  raceRate,
   maxSplit,
 }: SortableIntervalCardProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -944,6 +952,23 @@ function SortableIntervalCard({
               }
             })()
           : null
+        // A prescribed rate that makes every stroke much heavier than the 2K
+        // race stroke gets a note (see strokeRate.ts). No rate is suggested.
+        const watts = powerFromSplit(split)
+        const load =
+          fit && raceRate && rateParsed ? strokeLoad(watts, rateParsed.max, fit.p2kWatts, raceRate) : null
+        // Beyond heavy: more force than one all-out stroke has, even at full
+        // reach on the heaviest drag (the teaching model in strokeMechanics.ts,
+        // with the ceiling scaled from the profile's peak power).
+        const best =
+          fit && rateParsed
+            ? bestCaseForce(
+                watts,
+                rateParsed.max,
+                limitsFromPeakPower(fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds),
+              )
+            : null
+        const beyond = best !== null && best.needed > best.available
         return (
           <div className="seg-target">
             <div className="seg-target-row">
@@ -1012,6 +1037,20 @@ function SortableIntervalCard({
                 title="What each stroke must deliver to hold this split at this rate"
               >
                 per stroke: {perStroke.joules} J · {perStroke.meters} m
+              </div>
+            )}
+            {beyond && best && rateParsed ? (
+              <div
+                className="seg-per-stroke seg-eased"
+                title={`Needs an average of ${Math.round(best.needed)} N through a ${STROKE_RANGE.length.max} cm drive. The most one all-out stroke can average at that handle speed is about ${Math.round(best.available)} N, on the heaviest drag. A rough check scaled from your peak power, not a measurement.`}
+              >
+                Heavy stroke: r{rateParsed.max} at this split asks for more than one stroke can give, even at full
+                reach. Raise the rate or slow the split.
+              </div>
+            ) : load !== null && rateParsed && load > HEAVY_STROKE_RATIO && (
+              <div className="seg-per-stroke seg-eased">
+                Heavy stroke: at r{rateParsed.max} each stroke must do {Math.round(load * 100)}% of the work of your 2K
+                race stroke (rate {raceRate}).
               </div>
             )}
           </div>

@@ -1,6 +1,7 @@
 import { CONCEPT2_API_BASE } from './config'
 import { clearToken, getFreshToken } from './tokens'
 import type { Concept2ResultPayload, Concept2User } from './types'
+import type { Concept2Result, Concept2Stroke } from './results'
 
 async function authedFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const token = await getFreshToken()
@@ -65,4 +66,36 @@ export async function postResult(payload: Concept2ResultPayload): Promise<unknow
     body: JSON.stringify(payload),
   })
   return jsonOrThrow(res, 'Concept2 POST /users/me/results')
+}
+
+interface ResultsPage {
+  data?: unknown
+  meta?: { pagination?: { current_page?: number; total_pages?: number } }
+}
+
+// GET /users/me/results between two 'yyyy-mm-dd hh:mm:ss' dates (inclusive),
+// every page. The results:write scope the app already asks for includes
+// reading, so no new permission is needed.
+export async function listResults(from: string, to: string): Promise<Concept2Result[]> {
+  const out: Concept2Result[] = []
+  // 40 pages of 250 is far more than a month holds; the cap only stops a
+  // malformed pagination block from looping for ever.
+  for (let page = 1; page <= 40; page++) {
+    const params = new URLSearchParams({ from, to, number: '250', page: String(page) })
+    const res = await authedFetch(`/users/me/results?${params.toString()}`)
+    const body = await jsonOrThrow<ResultsPage>(res, 'Concept2 GET /users/me/results')
+    if (Array.isArray(body.data)) out.push(...(body.data as Concept2Result[]))
+    const p = body.meta?.pagination
+    if (!p || !(Number(p.total_pages) > Number(p.current_page))) break
+  }
+  return out
+}
+
+// GET /users/me/results/{id}/strokes. A result without stroke data answers 404,
+// which is not an error here.
+export async function getResultStrokes(id: number): Promise<Concept2Stroke[]> {
+  const res = await authedFetch(`/users/me/results/${id}/strokes`)
+  if (res.status === 404) return []
+  const body = await jsonOrThrow<{ data?: unknown }>(res, 'Concept2 GET strokes')
+  return Array.isArray(body.data) ? (body.data as Concept2Stroke[]) : []
 }

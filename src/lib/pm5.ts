@@ -20,11 +20,21 @@ const PM_ROWING_SERVICE  = 'ce060030-43e5-11e4-916c-0800200c9a66'
 //     pace). Provides the per-stroke timeline that drives the Logbook pace
 //     graph for ErgData-style detailed uploads.
 //   0x0037 Split/Interval Data — fires once per split or interval boundary.
-//     Provides per-interval distance/time/SPM for the Logbook intervals table.
+//     Provides per-interval distance/time/rest for the Logbook intervals table.
+//   0x0038 Additional Split/Interval Data — fires at the same boundaries with
+//     the interval's average stroke rate, heart rates, calories and drag.
+//   0x0039 / 0x003A End of Workout Summary — fire once when the workout ends
+//     (0x0039 again after a minute of rest, with the recovery heart rate):
+//     the PM5's own averages and totals for the whole workout.
+// Layouts checked against Concept2's "PM5 Bluetooth Smart Communication
+// Interface Definition", rev 1.30.
 const ROW_GENERAL_STATUS_UUID    = 'ce060031-43e5-11e4-916c-0800200c9a66'
 const ROW_ADDITIONAL_STATUS1_UUID = 'ce060032-43e5-11e4-916c-0800200c9a66'
 const ROW_STROKE_DATA_UUID       = 'ce060035-43e5-11e4-916c-0800200c9a66'
 const ROW_SPLIT_DATA_UUID        = 'ce060037-43e5-11e4-916c-0800200c9a66'
+const ROW_SPLIT_EXTRA_UUID       = 'ce060038-43e5-11e4-916c-0800200c9a66'
+const ROW_SUMMARY_UUID           = 'ce060039-43e5-11e4-916c-0800200c9a66'
+const ROW_SUMMARY_EXTRA_UUID     = 'ce06003a-43e5-11e4-916c-0800200c9a66'
 
 // ── CSAFE frame constants ─────────────────────────────────────────────────────
 // Bytes in 0xF0..0xF3 are reserved as frame delimiters; any occurrence inside
@@ -337,8 +347,76 @@ export interface PM5SplitRecord {
   splitDistanceMeters: number
   splitRestTimeSec: number
   splitRestDistanceMeters: number
+  // 0 until the matching 0x0038 record arrives (0x0037 itself carries none).
   avgStrokeRate: number
   splitNumber: number
+  // From 0x0038 Additional Split/Interval Data, matched on splitNumber.
+  // Missing when that record did not arrive; heart rates are 0 or 255 when
+  // the PM5 had no reading.
+  calories?: number
+  workHeartRate?: number
+  restHeartRate?: number
+  avgDragFactor?: number
+}
+
+// The interval figures 0x0038 adds to a 0x0037 record.
+interface PM5SplitExtra {
+  splitNumber: number
+  avgStrokeRate: number
+  workHeartRate: number
+  restHeartRate: number
+  calories: number
+  avgDragFactor: number
+}
+
+// The PM5's own figures for the whole workout, from 0x0039 and 0x003A, with
+// the drag factor seen on 0x0031 as a stand-in until 0x0039 arrives. Any
+// field can be missing; heart rates are 0 or 255 when there was no reading.
+export interface PM5WorkoutSummary {
+  avgStrokeRate?: number
+  endingHeartRate?: number
+  avgHeartRate?: number
+  minHeartRate?: number
+  maxHeartRate?: number
+  recoveryHeartRate?: number
+  avgDragFactor?: number
+  totalCalories?: number
+}
+
+function parseSplitExtra(v: DataView): PM5SplitExtra | null {
+  // 19 bytes; firmware before late 2018 sends 18 (no machine type at the end).
+  if (v.byteLength < 18) return null
+  return {
+    avgStrokeRate: v.getUint8(3),
+    workHeartRate: v.getUint8(4),
+    restHeartRate: v.getUint8(5),
+    // Bytes 6-7 average pace, skipped: the Logbook works pace out itself.
+    calories:      v.getUint16(8, true),
+    // Bytes 10-15 calories per hour, speed and power, skipped.
+    avgDragFactor: v.getUint8(16),
+    splitNumber:   v.getUint8(17),
+  }
+}
+
+// 0x0039. Bytes 0-3 are the log entry's date and time, 4-9 elapsed time and
+// distance (we take those from the splits).
+function parseSummary(v: DataView): PM5WorkoutSummary | null {
+  if (v.byteLength < 17) return null
+  return {
+    avgStrokeRate:     v.getUint8(10),
+    endingHeartRate:   v.getUint8(11),
+    avgHeartRate:      v.getUint8(12),
+    minHeartRate:      v.getUint8(13),
+    maxHeartRate:      v.getUint8(14),
+    avgDragFactor:     v.getUint8(15),
+    recoveryHeartRate: v.getUint8(16),
+  }
+}
+
+// 0x003A. Only the total calories (bytes 8-9) are used.
+function parseSummaryExtra(v: DataView): PM5WorkoutSummary | null {
+  if (v.byteLength < 10) return null
+  return { totalCalories: v.getUint16(8, true) }
 }
 
 // Parses just the raw per-stroke fields. intervalIndex and heartRate are
@@ -382,7 +460,9 @@ function parseSplitRecord(v: DataView): PM5SplitRecord | null {
     splitDistanceMeters:      read24LE(v, 9),
     splitRestTimeSec:         v.getUint16(12, true),
     splitRestDistanceMeters:  v.getUint16(14, true),
-    avgStrokeRate:            v.getUint8(16),
+    // Byte 16 is the interval type, not a stroke rate: the average rate
+    // comes on 0x0038.
+    avgStrokeRate:            0,
     splitNumber:              v.getUint8(17),
   }
 }
@@ -450,6 +530,8 @@ export interface PM5Connection {
   getStrokes(): PM5StrokeRecord[]
   // Per-split/interval records, in the order they fired.
   getSplits(): PM5SplitRecord[]
+  // The PM5's end-of-workout figures, or null when none have arrived.
+  getSummary(): PM5WorkoutSummary | null
   // Drop cumulative state (epoch bases, last-raw values, interval count,
   // ended-sticky, strokes/splits) so the next notification starts a fresh
   // workout from zero. Called by sendWorkout; the accumulator lives in the
@@ -588,6 +670,15 @@ export async function connectPM5(): Promise<PM5Connection> {
   // upload's per-stroke `hr` field is populated; 0 = no HRM (PM5 sentinel
   // 0xFF or characteristic never fired).
   let lastHeartRate = 0
+  // 0x0038 records by split number, merged into the splits when they are read
+  // (the two characteristics fire at the same boundary, in either order).
+  let splitExtras = new Map<number, PM5SplitExtra>()
+  // End-of-workout figures from 0x0039 / 0x003A.
+  let summary: PM5WorkoutSummary | null = null
+  // Drag factor from 0x0031 while rowing, averaged: stands in when 0x0039
+  // does not arrive (it is sent only when the PM5 ends the workout).
+  let dragSum = 0
+  let dragCount = 0
   // Latest stroke rate (spm) from 0x0032 Additional Status 1 byte 5.
   // Surfaced via telemetry for the live rowing display; 0 means no recent
   // stroke or pre-workout.
@@ -605,6 +696,10 @@ export async function connectPM5(): Promise<PM5Connection> {
         const workoutState = v.getUint8(8)
         const rowingState  = v.getUint8(9)
         const strokeState  = v.getUint8(10)
+        if (v.byteLength >= 19 && WORK_STATES.has(workoutState)) {
+          const drag = v.getUint8(18)
+          if (drag > 0) { dragSum += drag; dragCount += 1 }
+        }
 
         // 1-second / 1-meter threshold avoids counting rounding jitter as a
         // reset while still catching interval-boundary drops to ~0.
@@ -754,6 +849,30 @@ export async function connectPM5(): Promise<PM5Connection> {
       })
       await split.startNotifications?.()
     }
+
+    // The extra characteristics are best-effort, each on its own: without
+    // them the upload just carries fewer summary figures.
+    const listen = async (uuid: string, onValue: (v: DataView) => void) => {
+      const ch = await rowingService.getCharacteristic(uuid).catch(() => null)
+      if (!ch) return
+      ch.addEventListener?.('characteristicvaluechanged', (event: Event) => {
+        const v = (event.target as BLECharacteristic | null)?.value
+        if (v) onValue(v)
+      })
+      await Promise.resolve(ch.startNotifications?.()).catch(() => null)
+    }
+    await listen(ROW_SPLIT_EXTRA_UUID, (v) => {
+      const rec = parseSplitExtra(v)
+      if (rec) splitExtras.set(rec.splitNumber, rec)
+    })
+    await listen(ROW_SUMMARY_UUID, (v) => {
+      const rec = parseSummary(v)
+      if (rec) summary = { ...summary, ...rec }
+    })
+    await listen(ROW_SUMMARY_EXTRA_UUID, (v) => {
+      const rec = parseSummaryExtra(v)
+      if (rec) summary = { ...summary, ...rec }
+    })
   } catch {
     // Rowing service unavailable — telemetry/stroke/split accessors stay empty.
   }
@@ -782,6 +901,20 @@ export async function connectPM5(): Promise<PM5Connection> {
     lastSplitRawMeters   = 0
     lastHeartRate        = 0
     lastStrokeRateSpm    = 0
+    splitExtras          = new Map()
+    summary              = null
+    dragSum              = 0
+    dragCount            = 0
+  }
+
+  const getSplits = (): PM5SplitRecord[] => splits.map((s) => {
+    const extra = splitExtras.get(s.splitNumber)
+    return extra ? { ...s, ...extra } : s
+  })
+  const getSummary = (): PM5WorkoutSummary | null => {
+    const seenDrag = dragCount > 0 ? dragSum / dragCount : undefined
+    if (!summary && seenDrag === undefined) return null
+    return { ...summary, avgDragFactor: summary?.avgDragFactor || seenDrag }
   }
 
   return {
@@ -796,7 +929,8 @@ export async function connectPM5(): Promise<PM5Connection> {
       return () => { listeners.delete(fn) }
     },
     getStrokes: () => strokes.slice(),
-    getSplits:  () => splits.slice(),
+    getSplits,
+    getSummary,
     resetTelemetry,
   }
 }
