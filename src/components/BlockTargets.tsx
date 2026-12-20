@@ -25,7 +25,8 @@ export interface BlockTargetsProps {
  * coaching convention, so a coach can replace them with the programme's own.
  */
 export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
-  const shown = targets ?? PHASE_TARGETS
+  // Targets saved before a block existed do not have a row for it.
+  const shown = { ...PHASE_TARGETS, ...targets }
   const set = (phase: TrainingPhase, zone: TrainingZone, raw: string) => {
     onChange({ ...shown, [phase]: { ...shown[phase], [zone]: raw === '' ? NaN : Number(raw) } })
   }

@@ -5,6 +5,7 @@ import {
   withZones,
   DEFAULT_ZONE_CONFIG,
   type AthleteProfile,
+  type PresetTier,
   type ZoneConfig,
 } from './model/pacing'
 import { ZoneSettings } from './components/ZoneSettings'
@@ -12,7 +13,7 @@ import { TIER_DEFS, type Tier } from './model/tiers'
 import { parseTime, formatTime, formatSplit } from './lib/time'
 import { TierInsight } from './components/TierInsight'
 import { WorkoutList } from './components/WorkoutList'
-import { type EditableInterval, workoutToEditableIntervals } from './components/WorkoutBuilder'
+import { type EditableInterval, buildWorkoutFromIntervals, workoutToEditableIntervals } from './components/WorkoutBuilder'
 import { WorkoutView } from './components/WorkoutView'
 import { NerdGuide } from './components/NerdGuide'
 import { SquadSheet } from './components/SquadSheet'
@@ -21,11 +22,17 @@ import { usePM5 } from './lib/pm5State'
 import { useConcept2 } from './lib/concept2State'
 import { Concept2Link } from './components/Concept2Link'
 import { TrainingReview } from './components/TrainingReview'
+import { TrainingPlanView } from './components/TrainingPlanView'
+import type { PlanSession } from './model/plan'
+import { usePlanSheet } from './lib/planSheetState'
+import { parseSheetUrl, readSheetHash, sheetWebUrl } from './lib/planSheet'
+import { formatShorthand } from './model/shorthand'
 import { BlockTargets, type BlockTargetInputs } from './components/BlockTargets'
 import { DEFAULT_RACE_RATE, RACE_RATE_MAX, RACE_RATE_MIN, parseRaceRate } from './model/strokeRate'
 import { resolvePhaseTargets } from './model/review'
 import { STARTER_ID_PREFIX, STARTER_WORKOUTS } from './model/starters'
 import { TestPredictions } from './components/TestPredictions'
+import { TEST_DISTANCES, predictTestSeconds, testLabel, twoKFromTest } from './model/testPiece'
 import { Glossary } from './components/Glossary'
 import { StrokeTradeoffs } from './components/StrokeTradeoffs'
 import {
@@ -39,7 +46,7 @@ import { buildShareUrl, buildWorkoutShareUrl, readHashState, readHashWorkout } f
 
 const ALL_TIERS: Tier[] = ['world-class', 'competitive', 'recreational', 'custom']
 
-type Tab = 'profile' | 'workouts' | 'review' | 'squad'
+type Tab = 'profile' | 'workouts' | 'plan' | 'review' | 'squad'
 
 // The Squad tab is switched off. Its code and any saved roster are kept, so
 // setting this to true brings it back as it was.
@@ -49,11 +56,14 @@ type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
   | { kind: 'edit'; id: string }
   | { kind: 'view-saved'; id: string }
+  // A session of the training plan: looked at and rowed, not edited.
+  | { kind: 'view-plan'; name: string; intervals: EditableInterval[] }
   | null
 
 function routeFromPath(pathname: string): Route | null {
   if (pathname === '/profile') return 'profile'
   if (pathname === '/workouts') return 'workouts'
+  if (pathname === '/plan') return 'plan'
   if (pathname === '/review') return 'review'
   if (pathname === '/squad') return SHOW_SQUAD ? 'squad' : 'workouts'
   // '/nerdsplanation' is the page's old address; links to it still work.
@@ -67,8 +77,11 @@ function pathForRoute(r: Route): string {
 
 const DEFAULTS = {
   twoKInput: '7:00',
+  testMeters: 2000,
+  testInput: '',
   tier: 'competitive' as Tier,
-  customRecoveryAlpha: 0,
+  customRecoveryAlpha: null as number | null,
+  estimateTier: 'competitive' as PresetTier,
   customPeakPowerInput: '',
   sixKInput: '',
   raceRateInput: '',
@@ -111,9 +124,10 @@ function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
   if (!stored) return true
   const customized =
     (stored.twoKInput !== undefined && stored.twoKInput !== DEFAULTS.twoKInput) ||
+    (stored.testMeters !== undefined && stored.testMeters !== DEFAULTS.testMeters) ||
     (stored.tier !== undefined && stored.tier !== DEFAULTS.tier) ||
-    (stored.customRecoveryAlpha !== undefined &&
-      stored.customRecoveryAlpha !== DEFAULTS.customRecoveryAlpha) ||
+    // 0 was the saved default before "unset" existed.
+    (typeof stored.customRecoveryAlpha === 'number' && stored.customRecoveryAlpha !== 0) ||
     (stored.customPeakPowerInput !== undefined &&
       stored.customPeakPowerInput !== DEFAULTS.customPeakPowerInput) ||
     (stored.sixKInput !== undefined && stored.sixKInput !== DEFAULTS.sixKInput) ||
@@ -191,9 +205,14 @@ function initialState() {
       : []
   return {
     twoKInput: (src?.twoKInput as string) ?? DEFAULTS.twoKInput,
+    testMeters: (TEST_DISTANCES as readonly number[]).includes(src?.testMeters as number)
+      ? (src?.testMeters as number)
+      : DEFAULTS.testMeters,
+    testInput: typeof src?.testInput === 'string' ? src.testInput : DEFAULTS.testInput,
     tier: (src?.tier as Tier) ?? DEFAULTS.tier,
     customRecoveryAlpha:
-      (src?.customRecoveryAlpha as number) ?? DEFAULTS.customRecoveryAlpha,
+      typeof src?.customRecoveryAlpha === 'number' ? src.customRecoveryAlpha : DEFAULTS.customRecoveryAlpha,
+    estimateTier: NAMED_TIERS.find((t) => t === src?.estimateTier) ?? DEFAULTS.estimateTier,
     customPeakPowerInput:
       (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
@@ -215,10 +234,21 @@ function App() {
     const t = parseTime(init.twoKInput)
     return isFinite(t) && t > 0 ? formatSplit(t / 4) : ''
   })
+  // The profile's anchor piece. 2K is typed straight into twoKInput; a longer
+  // test is kept here and turned into an equivalent 2K through the tier.
+  const [testMeters, setTestMeters] = useState<number>(init.testMeters)
+  const [testInput, setTestInput] = useState(init.testInput)
+  const [testSplitInput, setTestSplitInput] = useState(() => {
+    const t = parseTime(init.testInput)
+    return isFinite(t) && t > 0 ? formatSplit((t * 500) / init.testMeters) : ''
+  })
   const [tier, setTier] = useState<Tier>(init.tier)
-  const [customRecoveryAlpha, setCustomRecoveryAlpha] = useState<number>(
+  // null = not set by hand: the recovery speed is estimated from the tier.
+  const [customRecoveryAlpha, setCustomRecoveryAlpha] = useState<number | null>(
     init.customRecoveryAlpha,
   )
+  // The tier "From my tests" estimates from when there is no 6K to derive it.
+  const [estimateTier, setEstimateTier] = useState<PresetTier>(init.estimateTier)
   const [customPeakPowerInput, setCustomPeakPowerInput] = useState<string>(
     init.customPeakPowerInput,
   )
@@ -241,6 +271,23 @@ function App() {
     return t && typeof t === 'object' ? (t as BlockTargetInputs) : null
   })
   const phaseTargets = useMemo(() => resolvePhaseTargets(blockTargets), [blockTargets])
+  // The training plan, kept as the pasted spreadsheet rows and read afresh each time.
+  const [planText, setPlanText] = useState<string>(() => {
+    const t = loadState()?.planText
+    return typeof t === 'string' ? t : ''
+  })
+  // A followed Google Sheet replaces the plan's rows each time it is read.
+  const planSheet = usePlanSheet(setPlanText)
+  // Saved workouts that shorthand can express, offered when building a plan.
+  const planLibrary = useMemo(() => {
+    const out: string[] = []
+    for (const sw of savedWorkouts) {
+      const w = buildWorkoutFromIntervals(sw.name, readWorkoutIntervals(sw) as EditableInterval[], sw.maxRedline)
+      const text = w && formatShorthand(w)
+      if (text) out.push(text)
+    }
+    return out
+  }, [savedWorkouts])
   // Squad state
   const [roster, setRoster] = useState<RosterRower[]>(init.roster)
   const [rosterDefaultTier, setRosterDefaultTier] = useState<NamedTier>(init.rosterDefaultTier)
@@ -380,12 +427,42 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // A plan link (`#sheet=…`, written into sheets the app saves) opens the
+  // Plan tab following that sheet. The hash is stripped so a reload does not
+  // ask again, and a plan already in this browser is only replaced on a yes.
+  const sheetLinkHandledRef = useRef(false)
+  useEffect(() => {
+    if (sheetLinkHandledRef.current) return
+    sheetLinkHandledRef.current = true
+    const ref = readSheetHash(location.hash)
+    if (!ref) return
+    history.replaceState(null, '', pathForRoute('plan'))
+    setLastTab('plan')
+    setRouteState('plan')
+    const current = planSheet.url ? parseSheetUrl(planSheet.url) : null
+    if (current && current.id === ref.id && current.gid === ref.gid) return
+    if (planText.trim() !== '') {
+      // A plan that lives only in this browser cannot be got back; one that
+      // is in a Google Sheet can be followed again.
+      const warning = planSheet.url
+        ? 'This link opens a different training plan. Switch to it? The plan you follow now stays in its Google Sheet, and you can follow it again later.'
+        : 'This link opens a different training plan. Replace the plan in this browser with it? Your current plan is saved only in this browser and will be lost.'
+      if (!confirm(warning)) return
+    }
+    planSheet.follow(sheetWebUrl(ref))
+    // Read once on mount, like the workout share link above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Persist state
   useEffect(() => {
     saveState({
       twoKInput,
+      testMeters,
+      testInput,
       tier,
-      customRecoveryAlpha,
+      customRecoveryAlpha: customRecoveryAlpha ?? undefined,
+      estimateTier,
       customPeakPowerInput,
       sixKInput,
       raceRateInput,
@@ -393,18 +470,25 @@ function App() {
       starterSeeded: true,
       zones,
       blockTargets: blockTargets ?? undefined,
+      planText: planText || undefined,
       roster,
       rosterDefaultTier,
       squadWorkoutId,
     })
   }, [
-    twoKInput, tier, customRecoveryAlpha, customPeakPowerInput, sixKInput, raceRateInput, savedWorkouts,
-    roster, rosterDefaultTier, squadWorkoutId, zones, blockTargets,
+    twoKInput, testMeters, testInput, tier, customRecoveryAlpha, estimateTier, customPeakPowerInput, sixKInput, raceRateInput, savedWorkouts,
+    roster, rosterDefaultTier, squadWorkoutId, zones, blockTargets, planText,
   ])
 
   // Derived profile
-  const twoKSeconds = parseTime(twoKInput)
   const isCustom = tier === 'custom'
+  // Custom fits its own curve from a 2K and a 6K, so it always takes the 2K.
+  const usesTest = !isCustom && testMeters !== 2000
+  const testSeconds = parseTime(testInput)
+  const twoKSeconds = useMemo(
+    () => (usesTest ? twoKFromTest(testMeters, testSeconds, tier) : parseTime(twoKInput)),
+    [usesTest, testMeters, testSeconds, tier, twoKInput],
+  )
   const sixKSecondsRaw = isCustom && sixKInput ? parseTime(sixKInput) : NaN
   const sixKValid =
     isFinite(sixKSecondsRaw) &&
@@ -432,7 +516,8 @@ function App() {
     return {
       twoKSeconds,
       tier,
-      customRecoveryAlpha: isCustom ? customRecoveryAlpha : undefined,
+      customRecoveryAlpha: isCustom && customRecoveryAlpha !== null ? customRecoveryAlpha : undefined,
+      estimateTier: isCustom ? estimateTier : undefined,
       customPeakPowerWatts:
         isCustom && customPeakPowerValid ? customPeakPowerRaw : undefined,
       sixKSeconds: sixKValid ? sixKSecondsRaw : undefined,
@@ -442,6 +527,7 @@ function App() {
     tier,
     isCustom,
     customRecoveryAlpha,
+    estimateTier,
     customPeakPowerValid,
     customPeakPowerRaw,
     sixKSecondsRaw,
@@ -465,6 +551,14 @@ function App() {
     () => (profile ? withZones(fitProfile(profile), zoneConfig) : null),
     [profile, zoneConfig],
   )
+  // What the blank "From my tests" fields are currently estimated as, shown
+  // greyed in the empty inputs.
+  const estimated6K = useMemo(
+    () => (isCustom && fit && !sixKValid ? predictTestSeconds(6000, twoKSeconds, fit.estimateTier) : NaN),
+    [isCustom, fit, sixKValid, twoKSeconds],
+  )
+  const estimatedPeakWatts = fit ? TIER_DEFS[fit.estimateTier].peakRatio * fit.p2kWatts : NaN
+  const recoveryAlphaShown = customRecoveryAlpha ?? fit?.recoveryAlpha ?? 0
   // The squad shares the coach's UT percentages but not their lactate test.
   const squadZones: ZoneConfig = useMemo(
     () => ({ ut2Pct: zones.ut2Pct, ut1Pct: zones.ut1Pct }),
@@ -482,6 +576,43 @@ function App() {
     const s = parseTime(v)
     if (isFinite(s) && s > 0) setTwoKInput(formatTime(s * 4))
   }
+  const onTestChange = (v: string) => {
+    setTestInput(v)
+    const t = parseTime(v)
+    if (isFinite(t) && t > 0) setTestSplitInput(formatSplit((t * 500) / testMeters))
+  }
+  const onTestSplitChange = (v: string) => {
+    setTestSplitInput(v)
+    const s = parseTime(v)
+    if (isFinite(s) && s > 0) setTestInput(formatTime((s * testMeters) / 500))
+  }
+  // Changing the distance keeps the profile where it is: the new field starts
+  // at what the current profile predicts for that distance.
+  const onTestMetersChange = (meters: number) => {
+    if (meters === testMeters) return
+    const have2K = isFinite(twoKSeconds) && twoKSeconds >= 300 && twoKSeconds <= 900
+    if (meters === 2000) {
+      if (have2K) onTwoKChange(formatTime(twoKSeconds))
+    } else if (have2K) {
+      const t = predictTestSeconds(meters, twoKSeconds, tier)
+      setTestInput(formatTime(t))
+      setTestSplitInput(formatSplit((t * 500) / meters))
+    } else {
+      setTestInput('')
+      setTestSplitInput('')
+    }
+    setTestMeters(meters)
+  }
+  const onTierChange = (t: Tier) => {
+    if (t === 'custom' && tier !== 'custom') {
+      // "From my tests" works from a 2K: hand it the one the longer test implied.
+      if (usesTest && isFinite(twoKSeconds)) onTwoKChange(formatTime(twoKSeconds))
+      // It starts out estimating everything from the tier just left.
+      setEstimateTier(tier)
+      setCustomRecoveryAlpha(null)
+    }
+    setTier(t)
+  }
   const onSixKChange = (v: string) => {
     setSixKInput(v)
     const t = parseTime(v)
@@ -497,8 +628,10 @@ function App() {
   const handleProfileShare = async () => {
     const url = buildShareUrl({
       twoKInput,
+      ...(testMeters !== 2000 ? { testMeters, testInput } : {}),
       tier,
-      customRecoveryAlpha,
+      ...(customRecoveryAlpha !== null ? { customRecoveryAlpha } : {}),
+      ...(isCustom ? { estimateTier } : {}),
       customPeakPowerInput,
       sixKInput,
       ...(parseRaceRate(raceRateInput) !== null ? { raceRateInput } : {}),
@@ -586,8 +719,34 @@ function App() {
   }
 
 
+  const handleOpenPlanSession = (session: PlanSession) => {
+    if (!session.workout) return
+    setView({ kind: 'view-plan', name: session.text, intervals: workoutToEditableIntervals(session.workout) })
+  }
+
   const renderView = () => {
     if (!view) return null
+    if (view.kind === 'view-plan') {
+      const { name, intervals } = view
+      return (
+        <WorkoutView
+          key={`plan-${name}`}
+          mode="view-preset"
+          fit={fit}
+          raceRate={raceRate}
+          pm5={pm5}
+          concept2={concept2}
+          initialName={name}
+          initialIntervals={intervals}
+          onCopy={() => {
+            const id = generateId()
+            setSavedWorkouts((prev) => [{ id, name, intervals, maxRedline: 100 }, ...prev])
+            setView({ kind: 'view-saved', id })
+          }}
+          onClose={() => setView(null)}
+        />
+      )
+    }
     if (view.kind === 'edit' || view.kind === 'view-saved') {
       const w = savedWorkouts.find((sw) => sw.id === view.id)
       if (!w) return null
@@ -648,13 +807,16 @@ function App() {
         <summary>How it works</summary>
         <ol>
           <li>
-            <strong>Profile</strong>: enter your 2K and pick a tier. That sets your two thresholds (LT1 and LT2) and your five training zones: UT2, UT1, AT, TR and AN. Have a recent all-out 6K? Choose <em>Custom</em> and the app fits your own fade from 2K to 6K instead of an average rower's.
+            <strong>Profile</strong>: enter your 2K (or a longer test such as a 6K) and pick a tier. That sets your two thresholds (LT1 and LT2) and your five training zones: UT2, UT1, AT, TR and AN. Have both a 2K and a recent all-out 6K? Choose <em>From my tests</em> and the app fits your own fade from 2K to 6K instead of an average rower's.
           </li>
           <li>
             <strong>Workouts</strong>: start from the workouts provided or build your own. Give each interval a zone, drag the pace bar to an exact split, or choose <em>Best effort</em> and the app finds the fastest splits you can hold across the whole session.
           </li>
           <li>
             <strong>Row it</strong>: connect a Concept2 PM5 over Bluetooth to load the workout onto the erg and row to a full-screen target. The target changes colour as you go from on pace to too fast, and long steady rows warn you if your heart rate drifts up. Afterwards, upload the row to your Concept2 Logbook.
+          </li>
+          <li>
+            <strong>Plan</strong>: paste your coach's training plan from a spreadsheet to see it as a calendar, with your own target splits for every erg session.
           </li>
           {SHOW_SQUAD && <li>
             <strong>Squad</strong>: for coaches. Enter your rowers' 2K times to get everyone's target splits for one workout on a single sheet.
@@ -702,6 +864,14 @@ function App() {
         </button>
         <button
           role="tab"
+          aria-selected={activeTab === 'plan'}
+          className={`tab-btn${activeTab === 'plan' ? ' active' : ''}`}
+          onClick={() => navigate('plan')}
+        >
+          Plan
+        </button>
+        <button
+          role="tab"
           aria-selected={activeTab === 'review'}
           className={`tab-btn${activeTab === 'review' ? ' active' : ''}`}
           onClick={() => navigate('review')}
@@ -722,28 +892,74 @@ function App() {
         <section className="panel">
           <h2>Your profile</h2>
           <p className="panel-intro">
-            Your 2K and tier anchor every prediction on the other tabs. The tier sets how much your pace fades on longer pieces — pick <em>Custom</em> to dial it in yourself or from an actual 6K.
+            Your test and tier anchor every prediction on the other tabs. The tier sets how much your pace fades on longer pieces — if you have both a 2K and a 6K, <em>From my tests</em> measures that fade instead of assuming it.
           </p>
-          <div className="twok-inputs">
-            <label className="field">
-              <span>2K time</span>
-              <input
-                type="text"
-                value={twoKInput}
-                onChange={(e) => onTwoKChange(e.target.value)}
-                placeholder="m:ss"
-              />
-            </label>
-            <label className="field">
-              <span>2K split /500m</span>
-              <input
-                type="text"
-                value={splitInput}
-                onChange={(e) => onSplitChange(e.target.value)}
-                placeholder="m:ss.t"
-              />
-            </label>
-          </div>
+          {/* "From my tests" keeps its 2K with its other tests, below the tiers. */}
+          {!isCustom && <div className="twok-inputs has-distance">
+              <label className="field">
+                <span>Test</span>
+                <select
+                  value={testMeters}
+                  onChange={(e) => onTestMetersChange(Number(e.target.value))}
+                >
+                  {TEST_DISTANCES.map((m) => (
+                    <option key={m} value={m}>{testLabel(m)}</option>
+                  ))}
+                </select>
+              </label>
+            {usesTest ? (
+              <>
+                <label className="field">
+                  <span>{testLabel(testMeters)} time</span>
+                  <input
+                    type="text"
+                    value={testInput}
+                    onChange={(e) => onTestChange(e.target.value)}
+                    placeholder="m:ss"
+                  />
+                </label>
+                <label className="field">
+                  <span>{testLabel(testMeters)} split /500m</span>
+                  <input
+                    type="text"
+                    value={testSplitInput}
+                    onChange={(e) => onTestSplitChange(e.target.value)}
+                    placeholder="m:ss.t"
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="field">
+                  <span>2K time</span>
+                  <input
+                    type="text"
+                    value={twoKInput}
+                    onChange={(e) => onTwoKChange(e.target.value)}
+                    placeholder="m:ss"
+                  />
+                </label>
+                <label className="field">
+                  <span>2K split /500m</span>
+                  <input
+                    type="text"
+                    value={splitInput}
+                    onChange={(e) => onSplitChange(e.target.value)}
+                    placeholder="m:ss.t"
+                  />
+                </label>
+              </>
+            )}
+          </div>}
+          {usesTest && profile && (
+            <p className="hint">
+              Equivalent 2K: <strong>{formatTime(twoKSeconds)}</strong> ({formatSplit(twoKSeconds / 4)} /500m),
+              estimated from your {testLabel(testMeters)} and the {TIER_DEFS[tier as NamedTier].label} tier's
+              fade. The tier now decides your 2K and sprint end instead of your long pieces, so
+              threshold and steady-state paces are pinned more tightly than from a 2K alone. With
+              both a 2K and a 6K, <em>From my tests</em> fits the fade itself.
+            </p>
+          )}
 
           <fieldset className="tier-group">
             <legend>Tier</legend>
@@ -758,18 +974,19 @@ function App() {
                   name="tier"
                   value={t}
                   checked={tier === t}
-                  onChange={() => setTier(t)}
+                  onChange={() => onTierChange(t)}
                 />
                 <span className="tier-label">
-                  {t === 'custom' ? 'Custom' : TIER_DEFS[t].label}
+                  {t === 'custom' ? 'From my tests' : TIER_DEFS[t].label}
                 </span>
                 {t !== 'custom' && <span className="tier-desc">{TIER_DEFS[t].description}</span>}
                 {t === 'custom' && (
                   <span className="tier-desc">
-                    Best with a recent, all-out 6K — fits your CP/W′ from real
-                    data instead of a tier average (a paced or soft 6K hurts
-                    more than it helps). Also lets you anchor the sprint ceiling
-                    to a measured peak power and tune W′-recovery speed.
+                    The most accurate option when you have the numbers: a
+                    2K with a recent, all-out 6K measures your own fade
+                    (a paced or soft 6K hurts more than it helps), and a
+                    peak-power test measures your sprint end. Anything you
+                    leave blank is estimated from a tier.
                   </span>
                 )}
               </label>
@@ -781,12 +998,32 @@ function App() {
               <div className="scores-inputs">
                 <div className="twok-inputs">
                   <label className="field">
+                      <span>2K time</span>
+                      <input
+                      type="text"
+                      value={twoKInput}
+                      onChange={(e) => onTwoKChange(e.target.value)}
+                      placeholder="m:ss"
+                    />
+                  </label>
+                  <label className="field">
+                      <span>2K split /500m</span>
+                      <input
+                      type="text"
+                      value={splitInput}
+                      onChange={(e) => onSplitChange(e.target.value)}
+                      placeholder="m:ss.t"
+                    />
+                  </label>
+                </div>
+                <div className="twok-inputs">
+                  <label className="field">
                     <span>6K time (optional)</span>
                     <input
                       type="text"
                       value={sixKInput}
                       onChange={(e) => onSixKChange(e.target.value)}
-                      placeholder="e.g. 22:30"
+                      placeholder={isFinite(estimated6K) ? `est. ${formatTime(estimated6K)}` : 'm:ss'}
                     />
                   </label>
                   <label className="field">
@@ -795,7 +1032,7 @@ function App() {
                       type="text"
                       value={sixKSplitInput}
                       onChange={(e) => onSixKSplitChange(e.target.value)}
-                      placeholder="m:ss.t"
+                      placeholder={isFinite(estimated6K) ? `est. ${formatSplit(estimated6K / 12)}` : 'm:ss.t'}
                     />
                   </label>
                 </div>
@@ -804,15 +1041,35 @@ function App() {
                     6K split must be slower than your 2K split (6K time &gt;{' '}
                     {formatTime(3 * twoKSeconds)}).
                   </p>
-                ) : sixKValid ? (
-                  <p className="hint">CP/W′ is fit from your (2K, 6K) pair.</p>
+                ) : sixKValid && fit ? (
+                  <p className="hint">
+                    CP/W′ is fit from your (2K, 6K) pair: critical power is{' '}
+                    {((100 * fit.cpWatts) / fit.p2kWatts).toFixed(0)}% of your 2K power, closest to
+                    the <strong>{TIER_DEFS[fit.estimateTier].label}</strong> tier (
+                    {(100 * TIER_DEFS[fit.estimateTier].cpRatio).toFixed(0)}%). Anything left blank
+                    below is estimated from that tier.
+                  </p>
                 ) : (
                   <p className="hint">
-                    Leave blank to inherit Competitive-tier CP/W′; add a 6K
-                    score to fit CP/W′ from your own data.
+                    Blank: your 2K-to-6K fade is estimated from the tier chosen below. Add a 6K
+                    to measure it, and the tier is then worked out from your two tests.
                   </p>
                 )}
               </div>
+
+              {!sixKValid && (
+                <label className="field estimate-tier">
+                  <span>Estimate blank fields as</span>
+                  <select
+                    value={estimateTier}
+                    onChange={(e) => setEstimateTier(e.target.value as PresetTier)}
+                  >
+                    {NAMED_TIERS.map((t) => (
+                      <option key={t} value={t}>{TIER_DEFS[t].label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               <label className="field">
                 <span>Peak stroke power (W, optional)</span>
@@ -821,7 +1078,7 @@ function App() {
                   inputMode="numeric"
                   value={customPeakPowerInput}
                   onChange={(e) => setCustomPeakPowerInput(e.target.value)}
-                  placeholder="e.g. 950"
+                  placeholder={isFinite(estimatedPeakWatts) ? `est. ${estimatedPeakWatts.toFixed(0)}` : 'watts'}
                 />
                 {customPeakPowerInvalid ? (
                   <span className="error">
@@ -834,17 +1091,39 @@ function App() {
                     Highest single-stroke watts from a 5-stroke max effort
                     (3-5 warmup strokes to spin the flywheel, then 5 all-out;
                     read the largest PM5 Watts number). Anchors the Morton
-                    ceiling P<sub>peak</sub> at your measured value — leave
-                    blank to inherit the tier default (P<sub>peak</sub> ≈ 2.3
-                    × P<sub>2K</sub>). Only affects short reps (~&lt;30 s);
-                    long pieces unchanged.
+                    ceiling P<sub>peak</sub> at your measured value.
+                    {fit && !customPeakPowerValid && (
+                      <>
+                        {' '}Blank: estimated as {TIER_DEFS[fit.estimateTier].peakRatio} × your 2K
+                        power ({(TIER_DEFS[fit.estimateTier].peakRatio * fit.p2kWatts).toFixed(0)} W),
+                        the {TIER_DEFS[fit.estimateTier].label} tier's figure.
+                      </>
+                    )}{' '}
+                    Only affects short reps (~&lt;30 s); long pieces unchanged.
                   </span>
                 )}
               </label>
 
               <label className="field">
                 <span>
-                  W′ recovery speed: <code>{customRecoveryAlpha.toFixed(2)}</code>
+                  W′ recovery speed: <code>{recoveryAlphaShown.toFixed(2)}</code>
+                  {customRecoveryAlpha === null ? (
+                    fit && <> (estimated: the {TIER_DEFS[fit.estimateTier].label} tier's value)</>
+                  ) : (
+                    <>
+                      {' '}(set by you){' '}
+                      <button
+                        type="button"
+                        className="link-btn"
+                        onClick={(e) => {
+                          e.preventDefault()
+                          setCustomRecoveryAlpha(null)
+                        }}
+                      >
+                        Use the estimate
+                      </button>
+                    </>
+                  )}
                 </span>
                 <div className="slider-with-marks">
                   <input
@@ -852,7 +1131,7 @@ function App() {
                     min="0"
                     max="1"
                     step="0.05"
-                    value={customRecoveryAlpha}
+                    value={recoveryAlphaShown}
                     onChange={(e) => setCustomRecoveryAlpha(Number(e.target.value))}
                   />
                   <div className="slider-marks" aria-hidden="true">
@@ -882,6 +1161,7 @@ function App() {
                   </div>
                 </div>
                 <span className="hint">
+                  No single test measures this, so it stays an estimate until you move it.
                   Controls how fast W′ refills during rests. Left (Skiba) fits a
                   mixed-fitness cohort; right (Bartram) fits elite athletes and
                   recovers ~5× faster. Only the endpoints are anchored to
@@ -919,7 +1199,13 @@ function App() {
             </label>
           </div>
 
-          {!profile && <p className="error">Enter a plausible 2K time (5:00–15:00).</p>}
+          {!profile && (
+            <p className="error">
+              {usesTest
+                ? `Enter a plausible ${testLabel(testMeters)} time (one that matches a 2K of 5:00–15:00).`
+                : 'Enter a plausible 2K time (5:00–15:00).'}
+            </p>
+          )}
           {fit && <TierInsight fit={fit} />}
           {fit && <TestPredictions fit={fit} />}
           {fit && (
@@ -957,6 +1243,23 @@ function App() {
             onShareWorkout={handleShareWorkout}
             onReorderWorkouts={handleReorderWorkouts}
             onMoveWorkoutToEdge={handleMoveWorkoutToEdge}
+          />
+        </section>
+      )}
+      {activeTab === 'plan' && (
+        <section className="panel">
+          <h2>Training plan</h2>
+          <p className="panel-intro">
+            Your coach's plan as a calendar, with your own target splits for each erg session. Tap a session to open it and load it onto the erg.
+          </p>
+          <TrainingPlanView
+            fit={fit}
+            planText={planText}
+            onPlanTextChange={setPlanText}
+            sheet={planSheet}
+            library={planLibrary}
+            targets={phaseTargets}
+            onOpenSession={handleOpenPlanSession}
           />
         </section>
       )}

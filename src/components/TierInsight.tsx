@@ -140,7 +140,7 @@ export function TierInsight({ fit }: { fit: FittedProfile }) {
               ? 'Derived from your 2K time and chosen tier.'
               : fit.source === 'tier+refinement'
                 ? 'Fit from your 2K and 6K times.'
-                : 'Using your custom fitness profile.'}{' '}
+                : 'Using your own test numbers, with the rest estimated from a tier.'}{' '}
             Predictions use a Critical-Power model with the Skiba integral W′bal
             simulator for interval fatigue, a Morton 3-parameter ceiling on short
             reps (asymptotes to peak power at ~10s rather than flat-topping),

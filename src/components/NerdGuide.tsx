@@ -213,7 +213,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
           500 m faster than 2K pace; at 0.5 it lands within a
           second of 2K pace, the coaching rule of thumb for that
           session.
-          <strong> Custom</strong> exposes α as a slider, but only
+          <strong> From my tests</strong> exposes α as a slider, but only
           the endpoints are anchored to published data — any
           intermediate α is a linear interpolation between two
           cohort-level fits, not a measured mid-cohort. Treat the

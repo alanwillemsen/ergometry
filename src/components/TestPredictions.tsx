@@ -40,7 +40,7 @@ export function TestPredictions({ fit }: { fit: FittedProfile }) {
       <h3>What this profile predicts</h3>
       <p className="hint">
         Your best result for each test, rowed fresh and all-out. If you have rowed one of these
-        recently and your result was quite different, try a different tier, or Custom with your 6K.
+        recently and your result was quite different, try a different tier, or From my tests with your 2K and 6K.
       </p>
       <table className="zone-table">
         <thead>

@@ -15,8 +15,8 @@ export interface TierDef {
    *  - World-class 2.5: elites routinely hit 1200–1400 W on a P_2K of ~500 W.
    *  - Competitive 2.3: collegiate/club rowers hit 850–1100 W on ~400 W.
    *  - Recreational 2.0: smaller anaerobic reserve, ~500–600 W on ~280 W.
-   * The Custom tier exposes peakPowerWatts directly when the user has done a
-   * force-curve test. Long-piece (6K) predictions are nearly invariant to
+   * The 'custom' tier ("From my tests") takes a measured peak power instead
+   * when the user has done a 5-stroke test. Long-piece (6K) predictions are nearly invariant to
    * peakRatio in this range — k shrinks but the (t_2K+k)/(t_6K+k) factor
    * moves only ~1 % — so changing the short-end anchor doesn't disturb the
    * long-end CP fit.
@@ -30,9 +30,9 @@ export interface TierDef {
    * Only World-class is calibrated to α=1 — Bartram matches elite repeated-
    * effort data. Competitive / Recreational stay at α=0 because Bartram
    * predicts unrealistically fast splits on short-rest sets for sub-elite
-   * athletes (work-avg well above 2K pace on 40/20×20). Custom tier exposes
-   * α as a slider so users between elite and collegiate can pick a middle
-   * ground (α≈0.3–0.5). Choice doesn't affect long-piece predictions (2K,
+   * athletes (work-avg well above 2K pace on 40/20×20). The 'custom' tier
+   * exposes α as a slider so users between elite and collegiate can pick a
+   * middle ground (α≈0.3–0.5). Choice doesn't affect long-piece predictions (2K,
    * 6K, 60′) — τ only enters during sub-CP rests.
    */
   recoveryAlpha: number
@@ -90,10 +90,3 @@ export const TIER_DEFS: Record<Exclude<Tier, 'custom'>, TierDef> = {
     recoveryAlpha: 0,
   },
 }
-
-// Custom-tier fallbacks when no 6K / peak power are provided. CP-ratio mirrors
-// Competitive; peakRatio mirrors Competitive too but is overridden whenever
-// the user supplies a measured peakPowerWatts (then peakRatio = pPeak / P_2K).
-export const DEFAULT_CUSTOM_CP_RATIO = 0.7
-export const DEFAULT_CUSTOM_PEAK_RATIO = 2.3
-export const DEFAULT_CUSTOM_RECOVERY_ALPHA = 0

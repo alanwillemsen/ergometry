@@ -6,7 +6,7 @@ const GROUPS: { title: string; terms: { term: string; zone?: string; text: strin
     terms: [
       { term: 'Split', text: 'Your pace as time per 500 m, as the erg shows it. A lower split is faster.' },
       { term: '2K', text: 'Your best 2000 m time. Every target in the app is worked out from it.' },
-      { term: 'Tier', text: 'How well you hold pace on long pieces compared with your 2K. It sets where your LT2 sits. Custom works it out from your own 6K.' },
+      { term: 'Tier', text: 'How well you hold pace on long pieces compared with your 2K. It sets where your LT2 sits. From my tests works it out from your own 2K and 6K.' },
       { term: 'LT1', text: 'First lactate threshold: the hardest pace at which lactate stays at resting level. You can still talk in full sentences. Estimated at 87% of LT2 power unless you enter a lactate test.' },
       { term: 'LT2', text: 'Second lactate threshold: the hardest pace you can hold in a steady state, for about an hour at most. Estimated from your 2K and tier.' },
     ],

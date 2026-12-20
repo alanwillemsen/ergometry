@@ -8,6 +8,7 @@ import {
   fitLinearCPWPrime,
   fitProfile,
   impliedDistanceTime,
+  nearestTier,
   K_C2,
 } from './pacing'
 
@@ -163,5 +164,49 @@ describe('impliedDistanceTime', () => {
 describe('distanceTimeFromSplit', () => {
   it('2000m at 1:45 (105s) = 7:00 (420s)', () => {
     expect(distanceTimeFromSplit(105, 2000)).toBe(420)
+  })
+})
+
+describe("tier 'custom' (From my tests): unmeasured numbers come from a tier", () => {
+  it('nearestTier picks the closest CP share', () => {
+    expect(nearestTier(0.9)).toBe('world-class')
+    expect(nearestTier(0.73)).toBe('world-class')
+    expect(nearestTier(0.71)).toBe('competitive')
+    expect(nearestTier(0.67)).toBe('competitive')
+    expect(nearestTier(0.65)).toBe('recreational')
+    expect(nearestTier(0.4)).toBe('recreational')
+  })
+
+  it('with nothing measured it equals the chosen estimate tier', () => {
+    for (const t of ['world-class', 'competitive', 'recreational'] as const) {
+      const preset = fitProfile({ twoKSeconds: 420, tier: t })
+      const mine = fitProfile({ twoKSeconds: 420, tier: 'custom', estimateTier: t })
+      expect(mine).toEqual({ ...preset, source: 'custom' })
+    }
+  })
+
+  it('defaults the estimate tier to Competitive', () => {
+    expect(fitProfile({ twoKSeconds: 420, tier: 'custom' }).estimateTier).toBe('competitive')
+  })
+
+  it('with a 6K the tier is derived from the fit, not the choice', () => {
+    // A 6K exactly on the World-class curve, entered with Recreational chosen.
+    const wc = fitProfile({ twoKSeconds: 420, tier: 'world-class' })
+    const sixK = impliedDistanceTime(wc.cpWatts, wc.wPrimeJoules, 6000)
+    const fit = fitProfile({ twoKSeconds: 420, tier: 'custom', sixKSeconds: sixK, estimateTier: 'recreational' })
+    expect(fit.estimateTier).toBe('world-class')
+    expect(fit.cpWatts).toBeCloseTo(wc.cpWatts, 3)
+    expect(fit.recoveryAlpha).toBe(wc.recoveryAlpha)
+    expect(fit.kSeconds).toBeCloseTo(wc.kSeconds, 3)
+  })
+
+  it('measured values override the estimates one at a time', () => {
+    const base = fitProfile({ twoKSeconds: 420, tier: 'custom', estimateTier: 'world-class' })
+    const peak = fitProfile({ twoKSeconds: 420, tier: 'custom', estimateTier: 'world-class', customPeakPowerWatts: 3 * base.p2kWatts })
+    expect(peak.recoveryAlpha).toBe(0.5)
+    expect(peak.cpWatts + peak.wPrimeMortonJoules / peak.kSeconds).toBeCloseTo(3 * base.p2kWatts, 3)
+    const alpha = fitProfile({ twoKSeconds: 420, tier: 'custom', estimateTier: 'world-class', customRecoveryAlpha: 0 })
+    expect(alpha.recoveryAlpha).toBe(0)
+    expect(alpha.kSeconds).toBeCloseTo(base.kSeconds, 6)
   })
 })

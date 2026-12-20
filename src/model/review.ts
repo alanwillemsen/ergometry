@@ -74,19 +74,26 @@ export const MAX_HARD_PER_7_DAYS = 3
 // between five zones. These percentages are a coaching convention chosen by
 // the app's author for a university winter season, not a published standard.
 // Each row adds up to 100% of rowing time.
-export type TrainingPhase = 'accumulation' | 'transmutation' | 'realization'
-export const TRAINING_PHASES: TrainingPhase[] = ['accumulation', 'transmutation', 'realization']
+// 'realization1k' is the taper before a 1000 m race or test (masters). A 1K
+// is three to four minutes and more anaerobic than a 2K, so its taper swaps
+// most of the TR share for AN. It is a block a plan can name; the Review tab
+// compares logged rowing with the three core blocks only.
+export type TrainingPhase = 'accumulation' | 'transmutation' | 'realization' | 'realization1k'
+export const TRAINING_PHASES: TrainingPhase[] = ['accumulation', 'transmutation', 'realization', 'realization1k']
+export const CORE_PHASES: TrainingPhase[] = ['accumulation', 'transmutation', 'realization']
 
 export const PHASE_TARGETS: Record<TrainingPhase, Record<TrainingZone, number>> = {
   accumulation: { UT2: 75, UT1: 15, AT: 7, TR: 2, AN: 1 },
   transmutation: { UT2: 60, UT1: 15, AT: 15, TR: 7, AN: 3 },
   realization: { UT2: 65, UT1: 10, AT: 10, TR: 8, AN: 7 },
+  realization1k: { UT2: 67, UT1: 12, AT: 8, TR: 3, AN: 10 },
 }
 
 export const PHASE_LABEL: Record<TrainingPhase, string> = {
   accumulation: 'Accumulation',
   transmutation: 'Transmutation',
   realization: 'Realization',
+  realization1k: 'Realization (1K)',
 }
 
 /** What each block is, for the explanation shown when its name is tapped. */
@@ -102,6 +109,10 @@ export const PHASE_ABOUT: Record<TrainingPhase, { length: string; aim: string }>
   realization: {
     length: 'The third block, 1 to 2 weeks',
     aim: 'Taper: much less volume and a little fast work, so you arrive fresh for a test or race.',
+  },
+  realization1k: {
+    length: 'The third block before a 1000 m race or test, 1 to 2 weeks',
+    aim: 'Taper for a 1K, the masters race distance: much less volume, and fast work that is shorter and quicker than before a 2K.',
   },
 }
 

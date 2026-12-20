@@ -8,8 +8,15 @@ export interface SavedWorkout {
 
 export interface PersistedState {
   twoKInput: string
+  // The test the profile is anchored to, when it is not a 2K: its distance in
+  // metres and its time as typed. Absent or 2000 = the 2K in twoKInput.
+  testMeters?: number
+  testInput?: string
   tier: string
+  // Recovery speed set by hand in "From my tests". Absent = estimated.
   customRecoveryAlpha?: number
+  // The tier "From my tests" estimates unmeasured numbers from.
+  estimateTier?: string
   customPeakPowerInput?: string
   sixKInput: string
   // Average stroke rate in a 2K race, as typed. Empty or absent = the default.
@@ -28,6 +35,8 @@ export interface PersistedState {
   // The rower's own time-in-zone targets for each training block, as typed
   // (block → zone → percent of rowing time). Absent = the defaults.
   blockTargets?: unknown
+  // The training plan as pasted spreadsheet rows. Absent = no plan.
+  planText?: string
 }
 
 const KEY = 'key-workouts-state-v5'

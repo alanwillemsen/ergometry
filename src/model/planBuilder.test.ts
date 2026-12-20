@@ -1,0 +1,323 @@
+import { describe, expect, it } from 'vitest'
+import {
+  ATR_MAX_WEEKS,
+  atrBlocks,
+  atrCycle,
+  atrCycles,
+  builderFromPlan,
+  fitWeekToTarget,
+  builderToText,
+  emptyBuilderPlan,
+  generateAtrPlan,
+  hasSessions,
+  qualityCount,
+  type AtrOptions,
+} from './planBuilder'
+import { addDays, parsePlanText, planDayMap, planWeek, sessionLoad, weekLoad } from './plan'
+import { parseShorthand, workoutFromShorthand } from './shorthand'
+import { fitProfile, TRAINING_ZONES } from './pacing'
+import { PHASE_TARGETS } from './review'
+
+const base: AtrOptions = { endDate: '2027-03-06', weeks: 10, sessionsPerWeek: 6, restDay: 6, finalDay: '2k test' }
+
+describe('ATR block lengths', () => {
+  it('splits one cycle into accumulation, transmutation and realization', () => {
+    expect(atrCycle(3)).toEqual({ accumulation: 1, transmutation: 1, realization: 1 })
+    expect(atrCycle(4)).toEqual({ accumulation: 2, transmutation: 1, realization: 1 })
+    expect(atrCycle(6)).toEqual({ accumulation: 3, transmutation: 2, realization: 1 })
+    expect(atrCycle(8)).toEqual({ accumulation: 4, transmutation: 2, realization: 2 })
+    expect(atrCycle(10)).toEqual({ accumulation: 5, transmutation: 3, realization: 2 })
+    expect(atrCycle(12)).toEqual({ accumulation: 6, transmutation: 4, realization: 2 })
+  })
+
+  it('stays inside the usual block lengths from five weeks up', () => {
+    for (let n = 5; n <= 12; n++) {
+      const c = atrCycle(n)
+      expect(c.accumulation + c.transmutation + c.realization).toBe(n)
+      expect(c.accumulation, `A of ${n}`).toBeGreaterThanOrEqual(2)
+      expect(c.accumulation).toBeLessThanOrEqual(6)
+      expect(c.transmutation, `T of ${n}`).toBeGreaterThanOrEqual(1)
+      expect(c.transmutation).toBeLessThanOrEqual(4)
+      expect(c.realization).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('uses several cycles for a long plan, covering every week', () => {
+    expect(atrCycles(12)).toHaveLength(1)
+    expect(atrCycles(13)).toHaveLength(2)
+    expect(atrCycles(24)).toHaveLength(2)
+    expect(atrCycles(26)).toHaveLength(3)
+    for (let n = 3; n <= ATR_MAX_WEEKS; n++) expect(atrBlocks(n), `${n} weeks`).toHaveLength(n)
+    const blocks = atrBlocks(20)
+    expect(blocks[0]).toBe('accumulation')
+    expect(blocks[9]).toBe('realization')
+    expect(blocks[10]).toBe('accumulation')
+    expect(blocks[19]).toBe('realization')
+  })
+})
+
+describe('generateAtrPlan', () => {
+  const plan = generateAtrPlan(base)
+
+  it('ends in the week of the final day and starts on a Monday', () => {
+    expect(plan.weeks).toHaveLength(10)
+    expect(plan.start).toBe('2026-12-28')
+    expect(plan.weeks.map((w) => w.block![0]).join('')).toBe('aaaaatttrr')
+  })
+
+  it('gives a full week the asked number of sessions, none on the rest day', () => {
+    for (const week of plan.weeks.slice(0, 9)) {
+      expect(week.days.flat()).toHaveLength(6)
+      expect(week.days[6]).toEqual([])
+    }
+  })
+
+  it('writes only sessions the app can read as workouts', () => {
+    for (const s of plan.weeks.flatMap((w) => w.days.flat())) expect(parseShorthand(s), s).not.toBeNull()
+  })
+
+  it('puts the test on the final day, a short row before it and nothing after', () => {
+    const last = plan.weeks[9]
+    expect(last.days[5]).toEqual(['2k test']) // Saturday 6 March
+    expect(last.days[4]).toEqual(["20' UT2 r18-20"])
+    expect(last.days[6]).toEqual([])
+    const wed = generateAtrPlan({ ...base, endDate: '2027-03-03', finalDay: 'Race' }).weeks[9]
+    expect(wed.days[2]).toEqual(['Race day'])
+    expect(wed.days.slice(3).flat()).toEqual([])
+  })
+
+  it('keeps harder sessions apart and builds volume through accumulation', () => {
+    const [w1, w2] = plan.weeks
+    expect(w1.days.map((d) => d.length)).toEqual([1, 1, 1, 1, 1, 1, 0])
+    expect(w1.days[1][0]).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30")
+    expect(w1.days[4][0]).toBe("3 x 10' / 4' AT r24-26 + 4 x 250m / 2' AN r34-36")
+    expect(w1.days[0][0]).toBe("3 x 20' / 1' UT2 r18-20")
+    expect(w2.days[0][0]).toBe("3 x 25' / 1' UT2 r18-20")
+    const trans = plan.weeks[5]
+    expect([trans.days[1][0], trans.days[3][0], trans.days[5][0]].map((s) => s.match(/AT|TR|AN/)![0])).toEqual(['AT', 'TR', 'AN'])
+    // The days between the harder sessions are UT2; UT1 follows the rest day.
+    expect([trans.days[0][0], trans.days[2][0], trans.days[4][0]].map((s) => s.match(/UT1|UT2/)![0])).toEqual(['UT1', 'UT2', 'UT2'])
+  })
+
+  it('copes with few sessions, doubles, and a different rest day', () => {
+    const three = generateAtrPlan({ ...base, sessionsPerWeek: 3 })
+    expect(three.weeks[0].days.flat()).toHaveLength(3)
+    expect(qualityCount('accumulation', 3)).toBe(1)
+    expect(qualityCount('transmutation', 3)).toBe(2)
+    const nine = generateAtrPlan({ ...base, sessionsPerWeek: 9, restDay: 0 })
+    expect(nine.weeks[0].days.flat()).toHaveLength(9)
+    expect(nine.weeks[0].days[0]).toEqual([])
+    expect(Math.max(...nine.weeks[0].days.map((d) => d.length))).toBe(2)
+  })
+
+  it('ends an earlier cycle on the other test distance', () => {
+    const long = generateAtrPlan({ ...base, weeks: 20 })
+    expect(long.weeks[9].days[5]).toEqual(['6k test'])
+    expect(long.weeks[19].days[5]).toEqual(['2k test'])
+    expect(generateAtrPlan({ ...base, weeks: 20, finalDay: '6k test' }).weeks[9].days[5]).toEqual(['2k test'])
+  })
+
+  it('writes sessions that land in the zone they name, for fast and slow rowers of every tier', () => {
+    // A session labelled AN that a rower cannot hold at 2K pace is paced
+    // slower and counts as TR, which throws the week's zone check off.
+    const texts = [...new Set(generateAtrPlan({ ...base, weeks: 24, sessionsPerWeek: 9 }).weeks.flatMap((w) => w.days.flat()))]
+    for (const tier of ['world-class', 'competitive', 'recreational'] as const) {
+      for (const twoKSeconds of [380, 420, 480, 540]) {
+        const fit = fitProfile({ twoKSeconds, tier })
+        for (const text of texts) {
+          const named = [...new Set(text.match(/\b(UT2|UT1|AT|TR|AN)\b/g) ?? [])].sort()
+          if (named.length === 0) continue
+          const zones = sessionLoad(workoutFromShorthand(text)!, fit)!.zones
+          const rowed = TRAINING_ZONES.filter((z) => zones[z] > 0).sort()
+          expect(rowed, `${text} for ${tier} ${twoKSeconds}s`).toEqual(named)
+        }
+      }
+    }
+  })
+
+  it('lands near the block targets for a typical rower', () => {
+    // Not a promise, but the guide should not start a coach far from the
+    // convention the review uses. Within 12 points of work time in every zone.
+    const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+    const days = planDayMap(parsePlanText(builderToText(plan)).plan)
+    for (let w = 0; w < plan.weeks.length; w++) {
+      const week = planWeek(days, addDays(plan.start, w * 7))
+      const load = weekLoad(week, (s) => sessionLoad(s.workout!, fit))
+      for (const z of TRAINING_ZONES) {
+        const share = (load.zones[z] / load.workSeconds) * 100
+        expect(Math.abs(share - PHASE_TARGETS[week.block!][z]), `week ${w + 1} ${z}: ${share.toFixed(0)}%`).toBeLessThan(12)
+      }
+    }
+  })
+})
+
+describe('rows', () => {
+  it('writes the plan as rows and reads it back the same', () => {
+    const plan = generateAtrPlan({ ...base, weeks: 4, sessionsPerWeek: 8 })
+    plan.weeks[0].days[0].push('Weights')
+    const text = builderToText(plan)
+    expect(text.split('\n')[0]).toBe('Date\tBlock\tSession\tSession 2\tSession 3')
+    expect(text.split('\n')[1]).toBe("2027-02-08\tAccumulation\t3 x 20' / 1' UT2 r18-20\t40' UT2 r18-20\tWeights")
+    const read = parsePlanText(text)
+    expect(read.errors).toEqual([])
+    expect(builderFromPlan(read.plan)).toEqual(plan)
+  })
+
+  it('writes the block only where it changes, and tidies cells', () => {
+    const plan = emptyBuilderPlan('2027-01-06', 2)
+    expect(plan.start).toBe('2027-01-04')
+    plan.weeks[0].block = 'accumulation'
+    plan.weeks[1].block = 'accumulation'
+    plan.weeks[0].days[0] = ['  2k\ttest ', '', '"Quoted" note']
+    const lines = builderToText(plan).split('\n')
+    expect(lines[1]).toBe('2027-01-04\tAccumulation\t2k test\t"""Quoted"" note"')
+    expect(lines[2]).toBe('2027-01-05')
+    expect(lines[8]).toBe('2027-01-11')
+    expect(parsePlanText(builderToText(plan)).plan.days[0].sessions.map((s) => s.text)).toEqual(['2k test', '"Quoted" note'])
+  })
+
+  it('knows an empty plan', () => {
+    expect(hasSessions(emptyBuilderPlan('2027-01-04'))).toBe(false)
+    expect(hasSessions(generateAtrPlan(base))).toBe(true)
+    expect(builderFromPlan({ days: [] })).toBeNull()
+  })
+})
+
+describe('Rowing Canada stages', () => {
+  it('preset a number of sessions inside the stage range and the guide limits', async () => {
+    const { RCA_STAGES, ATR_MIN_SESSIONS, ATR_MAX_SESSIONS } = await import('./planBuilder')
+    for (const s of RCA_STAGES) {
+      expect(s.preset, s.name).toBeGreaterThanOrEqual(Math.max(s.sessions[0], ATR_MIN_SESSIONS))
+      expect(s.preset, s.name).toBeLessThanOrEqual(Math.min(s.sessions[1], ATR_MAX_SESSIONS))
+    }
+  })
+})
+
+describe('1K final day', () => {
+  it('ends on a 1K and sharpens the last realization block for it', () => {
+    const plan = generateAtrPlan({ ...base, finalDay: '1k test' })
+    expect(plan.weeks[9].days[5]).toEqual(['1k test'])
+    expect(plan.weeks.map((w) => w.block).slice(7)).toEqual(['transmutation', 'realization1k', 'realization1k'])
+    // The block survives being written out as rows and read back.
+    expect(builderToText(plan)).toContain('\tRealization (1K)\t')
+    expect(builderFromPlan(parsePlanText(builderToText(plan)).plan)?.weeks[9].block).toBe('realization1k')
+    expect(plan.weeks[9].days[1]).toEqual(["4 x 500m / 4' AN r34-36"])
+    expect(plan.weeks[8].days.flat()).toContain("6 x 500m / 3' AN r34-36")
+    expect(plan.weeks[8].days.flat().some((s) => s.includes('x 1k'))).toBe(false)
+    for (const text of plan.weeks.flatMap((w) => w.days.flat())) expect(parseShorthand(text), text).not.toBeNull()
+  })
+
+  it('writes a race day for a 1000 m race, and keeps earlier cycles on a 6K', () => {
+    const plan = generateAtrPlan({ ...base, weeks: 20, finalDay: '1k race' })
+    expect(plan.weeks[19].days[5]).toEqual(['Race day'])
+    expect(plan.weeks[9].days[5]).toEqual(['6k test'])
+    expect(plan.weeks[9].block).toBe('realization')
+    expect(plan.weeks[19].block).toBe('realization1k')
+    expect(plan.weeks[8].days.flat().some((s) => s.includes('x 1k'))).toBe(true)
+  })
+})
+
+describe('fitting weeks to the block targets', () => {
+  const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+  const seen = new Map<string, ReturnType<typeof sessionLoad>>()
+  const zonesOf = (text: string) => {
+    if (!seen.has(text)) {
+      const workout = workoutFromShorthand(text)
+      seen.set(text, workout ? sessionLoad(workout, fit) : null)
+    }
+    return seen.get(text)?.zones ?? null
+  }
+  const minutes = (text: string) => TRAINING_ZONES.reduce((sum, z) => sum + zonesOf(text)![z], 0) / 60
+  const hardShare = (week: { days: string[][] }) => {
+    const texts = week.days.flat()
+    const hard = texts.reduce((sum, t) => sum + zonesOf(t)!.AT + zonesOf(t)!.TR + zonesOf(t)!.AN, 0) / 60
+    return (hard / texts.reduce((sum, t) => sum + minutes(t), 0)) * 100
+  }
+  const targetHard = (block: keyof typeof PHASE_TARGETS) => PHASE_TARGETS[block].AT + PHASE_TARGETS[block].TR + PHASE_TARGETS[block].AN
+  const fitted = (sessionsPerWeek: number, maxSessionMinutes?: number) =>
+    generateAtrPlan({ ...base, sessionsPerWeek, maxSessionMinutes }, { targets: PHASE_TARGETS, zonesOf })
+
+  it('brings the hard share of a week that was too hard to within three points of the target', () => {
+    for (const n of [3, 4, 5, 6, 7]) {
+      const before = generateAtrPlan({ ...base, sessionsPerWeek: n })
+      // The last week is the test week, which is left as it is.
+      fitted(n).weeks.slice(0, 9).forEach((week, w) => {
+        const target = targetHard(week.block!)
+        if (hardShare(before.weeks[w]) <= target) return
+        expect(Math.abs(hardShare(week) - target), `${n}/wk week ${w + 1}: ${hardShare(week).toFixed(1)}% hard`).toBeLessThan(3)
+      })
+    }
+  })
+
+  it('adds easy rowing to the easy rows and ahead of the main set, and never shortens a week', () => {
+    const before = generateAtrPlan({ ...base, sessionsPerWeek: 3 })
+    const after = fitted(3)
+    // Three sessions in transmutation: one easy row and two harder days.
+    expect(before.weeks[5].days.flat()).toEqual(["2 x 20' / 5' UT1 r20-22", "4 x 2k / 5' AT r24-26", "5 x 5' / 5' TR r28-30"])
+    // TR comes down to its share, and the AN the week lacked is added.
+    expect(after.weeks[5].days.flat()).toEqual([
+      "2 x 20' / 5' UT1 r20-22",
+      "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 35' UT2 r18-20",
+      "20' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 45' UT2 r18-20",
+    ])
+    // The test week is left as written.
+    expect(after.weeks[9]).toEqual(before.weeks[9])
+    for (const n of [3, 4, 6, 9]) {
+      const written = generateAtrPlan({ ...base, sessionsPerWeek: n })
+      fitted(n).weeks.forEach((week, w) => {
+        const total = (wk: { days: string[][] }) => wk.days.flat().reduce((sum, t) => sum + (zonesOf(t) ? minutes(t) : 0), 0)
+        expect(total(week), `${n}/wk week ${w + 1}`).toBeGreaterThan(total(written.weeks[w]) - 10)
+      })
+    }
+  })
+
+  it('keeps every session within the longest allowed, taking reps off when there is no room', () => {
+    for (const cap of [60, 90]) {
+      for (const n of [3, 4, 6, 9]) {
+        const before = generateAtrPlan({ ...base, sessionsPerWeek: n })
+        fitted(n, cap).weeks.forEach((week, w) => {
+          const longestBefore = Math.max(...before.weeks[w].days.flat().map((t) => (zonesOf(t) ? minutes(t) : 0)))
+          for (const text of week.days.flat()) {
+            if (!zonesOf(text)) continue
+            expect(minutes(text), `${n}/wk cap ${cap} week ${w + 1}: ${text}`).toBeLessThanOrEqual(Math.max(cap, longestBefore) + 0.5)
+          }
+        })
+      }
+    }
+  })
+
+  it('brings each of AT, TR and AN to within four points of its target, from four sessions a week up', () => {
+    for (const n of [4, 5, 6, 7]) {
+      fitted(n).weeks.slice(0, 9).forEach((week, w) => {
+        const texts = week.days.flat()
+        const total = texts.reduce((sum, t) => sum + minutes(t), 0)
+        for (const z of ['AT', 'TR', 'AN'] as const) {
+          const share = (texts.reduce((sum, t) => sum + zonesOf(t)![z], 0) / 60 / total) * 100
+          expect(Math.abs(share - PHASE_TARGETS[week.block!][z]), `${n}/wk week ${w + 1} ${z}: ${share.toFixed(1)}%`).toBeLessThan(4)
+        }
+      })
+    }
+  })
+
+  it('writes sessions the app reads, that land in the zones they name', () => {
+    const texts = [...new Set([3, 4, 6, 9].flatMap((n) => fitted(n).weeks.flatMap((w) => w.days.flat())))]
+    for (const tier of ['world-class', 'competitive', 'recreational'] as const) {
+      for (const twoKSeconds of [380, 420, 480, 540]) {
+        const rower = fitProfile({ twoKSeconds, tier })
+        for (const text of texts) {
+          const workout = workoutFromShorthand(text)
+          expect(workout, text).not.toBeNull()
+          const named = [...new Set(text.match(/\b(UT2|UT1|AT|TR|AN)\b/g) ?? [])].sort()
+          if (named.length === 0) continue
+          const zones = sessionLoad(workout!, rower)!.zones
+          expect(TRAINING_ZONES.filter((z) => zones[z] > 0).sort(), `${text} for ${tier} ${twoKSeconds}s`).toEqual(named)
+        }
+      }
+    }
+  })
+
+  it('leaves a week alone when a session in it is not a workout', () => {
+    const week = { block: 'transmutation' as const, days: [["4 x 2k / 5' AT r24-26"], ['Water'], ["40' UT2 r18-20"], [], [], [], []] }
+    expect(fitWeekToTarget(week, PHASE_TARGETS.transmutation, zonesOf)).toBe(week)
+  })
+})

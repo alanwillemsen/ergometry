@@ -1,8 +1,5 @@
 import {
   TIER_DEFS,
-  DEFAULT_CUSTOM_CP_RATIO,
-  DEFAULT_CUSTOM_PEAK_RATIO,
-  DEFAULT_CUSTOM_RECOVERY_ALPHA,
   type Tier,
 } from './tiers'
 import type { Band } from './workouts'
@@ -101,6 +98,13 @@ export interface AthleteProfile {
    * versa). Doesn't affect long-piece predictions, only short reps (~<30 s).
    */
   customPeakPowerWatts?: number
+  /**
+   * The preset tier that supplies whatever the rower has not measured. Only
+   * read when tier === 'custom' and there is no 6K: with a 6K the tier is
+   * worked out from the fitted CP share instead (see `nearestTier`).
+   * Absent = Competitive.
+   */
+  estimateTier?: PresetTier
   sixKSeconds?: number
   restPowerWatts?: number
 }
@@ -138,6 +142,11 @@ export interface FittedProfile {
   source: 'tier' | 'tier+refinement' | 'custom'
   /** Power at the athlete's 2K pace. */
   p2kWatts: number
+  /**
+   * The preset tier every number not taken from the rower's own tests came
+   * from: the chosen tier, or for tier 'custom' the one picked or derived.
+   */
+  estimateTier: PresetTier
   /**
    * Band powers from the coach's zone settings (see `withZones`). When
    * absent, bands use the built-in CP-relative defaults in `bandPower`.
@@ -287,47 +296,17 @@ export function decayKForRatio(cpRatio: number): number {
   return DECAY_COEFF * Math.max(0, 1 - cpRatio)
 }
 
-export function cpRatioForTier(tier: Tier): number {
-  if (tier === 'custom') return DEFAULT_CUSTOM_CP_RATIO
-  return TIER_DEFS[tier].cpRatio
-}
+/** The tiers that carry their own numbers (everything but 'custom'). */
+export type PresetTier = Exclude<Tier, 'custom'>
+const PRESET_TIERS: PresetTier[] = ['world-class', 'competitive', 'recreational']
 
-// Per-tier peakRatio, with an optional Custom-tier override derived from a
-// measured 5-stroke peak power (W). Named tiers ignore the override.
-export function peakRatioForTier(
-  tier: Tier,
-  twoKSeconds?: number,
-  customPeakPowerWatts?: number,
-): number {
-  if (tier === 'custom') {
-    if (
-      twoKSeconds !== undefined &&
-      customPeakPowerWatts !== undefined &&
-      isFinite(twoKSeconds) &&
-      isFinite(customPeakPowerWatts) &&
-      twoKSeconds > 0 &&
-      customPeakPowerWatts > 0
-    ) {
-      const p2k = powerFromSplit(twoKSeconds / 4)
-      // Clamp above 1 so k stays positive in mortonKFromRatios; an unmeasured
-      // / nonsensical peak (≤ P_2K) silently falls back to the tier default.
-      const ratio = customPeakPowerWatts / p2k
-      if (ratio > 1) return ratio
-    }
-    return DEFAULT_CUSTOM_PEAK_RATIO
+/** The preset tier whose CP share of 2K power is closest to `cpRatio`. */
+export function nearestTier(cpRatio: number): PresetTier {
+  let best: PresetTier = 'competitive'
+  for (const t of PRESET_TIERS) {
+    if (Math.abs(TIER_DEFS[t].cpRatio - cpRatio) < Math.abs(TIER_DEFS[best].cpRatio - cpRatio)) best = t
   }
-  return TIER_DEFS[tier].peakRatio
-}
-
-export function recoveryAlphaForTier(
-  tier: Tier,
-  customRecoveryAlpha?: number,
-): number {
-  if (tier === 'custom') {
-    const a = customRecoveryAlpha ?? DEFAULT_CUSTOM_RECOVERY_ALPHA
-    return Math.max(0, Math.min(1, a))
-  }
-  return TIER_DEFS[tier].recoveryAlpha
+  return best
 }
 
 // Morton k from tier ratios: k = t_2K · (1−r) / (rp−1).
@@ -377,12 +356,7 @@ export function fitLinearCPWPrime(
 }
 
 export function fitProfile(profile: AthleteProfile): FittedProfile {
-  const ratio = cpRatioForTier(profile.tier)
-  const peakRatio = peakRatioForTier(
-    profile.tier,
-    profile.twoKSeconds,
-    profile.customPeakPowerWatts,
-  )
+  const isCustom = profile.tier === 'custom'
   const twoKSplit = profile.twoKSeconds / 4
   const p2k = powerFromSplit(twoKSplit)
 
@@ -390,6 +364,8 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
   let wPrimeJoules: number
   let cpRatioActual: number
   let source: FittedProfile['source']
+  // Where the unmeasured numbers come from.
+  let base: PresetTier
 
   if (profile.sixKSeconds !== undefined) {
     const split6k = profile.sixKSeconds / 12
@@ -401,18 +377,34 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
     cpWatts = fit.cpWatts
     wPrimeJoules = fit.wPrimeJoules
     cpRatioActual = cpWatts / p2k
-    source = profile.tier === 'custom' ? 'custom' : 'tier+refinement'
+    source = isCustom ? 'custom' : 'tier+refinement'
+    // The 2K-to-6K fade is what a tier describes, so with both tests the tier
+    // is read off the fit rather than chosen.
+    base = profile.tier === 'custom' ? nearestTier(cpRatioActual) : profile.tier
   } else {
-    const fit = fitFromTier(profile.twoKSeconds, ratio)
+    base = profile.tier === 'custom' ? (profile.estimateTier ?? 'competitive') : profile.tier
+    cpRatioActual = TIER_DEFS[base].cpRatio
+    const fit = fitFromTier(profile.twoKSeconds, cpRatioActual)
     cpWatts = fit.cpWatts
     wPrimeJoules = fit.wPrimeJoules
-    cpRatioActual = ratio
-    source = profile.tier === 'custom' ? 'custom' : 'tier'
+    source = isCustom ? 'custom' : 'tier'
   }
 
+  // Peak power: measured (tier 'custom' only) or the base tier's multiple of
+  // 2K power. A measured peak at or below 2K power is nonsense and would make
+  // Morton's k negative, so it falls back to the estimate.
+  let peakRatio = TIER_DEFS[base].peakRatio
+  const peak = profile.customPeakPowerWatts
+  if (isCustom && peak !== undefined && isFinite(peak) && peak / p2k > 1) peakRatio = peak / p2k
+
+  // Recovery speed: set by hand (tier 'custom' only) or the base tier's.
+  const recoveryAlpha =
+    isCustom && profile.customRecoveryAlpha !== undefined
+      ? Math.max(0, Math.min(1, profile.customRecoveryAlpha))
+      : TIER_DEFS[base].recoveryAlpha
+
   // Morton ceiling params: W'_M is sized so that P(t_2K) = P_2K exactly using
-  // the same CP. peakRatio comes from the tier (or a Custom-tier measured
-  // peak-power override) — a single 6K point doesn't constrain the sprint end.
+  // the same CP. A single 6K point doesn't constrain the sprint end.
   const kSeconds = mortonKFromRatios(profile.twoKSeconds, cpRatioActual, peakRatio)
   const wPrimeMortonJoules = (p2k - cpWatts) * (profile.twoKSeconds + kSeconds)
 
@@ -422,9 +414,10 @@ export function fitProfile(profile: AthleteProfile): FittedProfile {
     wPrimeMortonJoules,
     kSeconds,
     decayK: decayKForRatio(cpRatioActual),
-    recoveryAlpha: recoveryAlphaForTier(profile.tier, profile.customRecoveryAlpha),
+    recoveryAlpha,
     source,
     p2kWatts: p2k,
+    estimateTier: base,
   }
 }
 

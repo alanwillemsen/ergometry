@@ -14,7 +14,7 @@ import {
   PHASE_LABEL,
   REVIEW_WEEKS,
   monthWindow,
-  TRAINING_PHASES,
+  CORE_PHASES,
   MAX_HARD_PER_7_DAYS,
   RECOVERY_HOURS,
   SAME_SESSION_GAP_HOURS,
@@ -351,7 +351,7 @@ export function TrainingReviewReport({
   // points of rowing time, across the five zones.
   const gap = (p: TrainingPhase) =>
     TRAINING_ZONES.reduce((sum, z, i) => sum + Math.abs(zonePercents[i] - targets[p][z]), 0)
-  const closest = [...TRAINING_PHASES].sort((a, b) => gap(a) - gap(b))[0]
+  const closest = [...CORE_PHASES].sort((a, b) => gap(a) - gap(b))[0]
   const sessionsNewestFirst = [...review.sessions].reverse()
   const dayCount = review.days.length
 
@@ -545,7 +545,7 @@ export function TrainingReviewReport({
             <span className="review-compare-you">You</span>
             <ZoneBar zones={review.zoneSeconds} scale={review.zonedSeconds} />
             <span className="review-compare-head">Targets</span>
-            {TRAINING_PHASES.map((p) => (
+            {CORE_PHASES.map((p) => (
               <Fragment key={p}>
                 <BlockName phase={p} targets={targets} editHint />
                 <ZoneBar zones={targets[p]} scale={100} unit="%" />
@@ -562,7 +562,7 @@ export function TrainingReviewReport({
                 <th colSpan={3} className="review-target-head">Target</th>
               </tr>
               <tr>
-                {TRAINING_PHASES.map((p) => (
+                {CORE_PHASES.map((p) => (
                   <th key={p}><BlockName phase={p} targets={targets} short editHint /></th>
                 ))}
               </tr>
@@ -574,7 +574,7 @@ export function TrainingReviewReport({
                   <td className="review-split">{zoneRange[z]}</td>
                   <td>{hoursMinutes(review.zoneSeconds[z])}</td>
                   <td className="review-you">{zonePercents[i]}%</td>
-                  {TRAINING_PHASES.map((p) => <td key={p}>{targets[p][z]}%</td>)}
+                  {CORE_PHASES.map((p) => <td key={p}>{targets[p][z]}%</td>)}
                 </tr>
               ))}
             </tbody>
@@ -584,7 +584,7 @@ export function TrainingReviewReport({
                 <td className="review-split" />
                 <td>{hoursMinutes(review.zonedSeconds)}</td>
                 <td>100%</td>
-                {TRAINING_PHASES.map((p) => <td key={p}>100%</td>)}
+                {CORE_PHASES.map((p) => <td key={p}>100%</td>)}
               </tr>
             </tfoot>
           </table>
