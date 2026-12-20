@@ -1956,7 +1956,6 @@ code {
 .stroke-tradeoffs { margin-top: 8px; }
 .stroke-body { display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
 .stroke-body p { margin: 0; }
-.stroke-equation { font-family: var(--mono); font-size: 0.8125rem; color: var(--text-h); background: var(--code-bg); border-radius: 6px; padding: 6px 10px; }
 .stroke-rows { display: flex; flex-direction: column; gap: 2px; }
 .stroke-row { padding: 5px 6px; border-radius: 6px; }
 .stroke-row.is-blocked { animation: stroke-blocked 0.7s ease; }
@@ -2219,3 +2218,6 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
 
 /* Profile: the 2K race rate. */
 .rate-hints { margin-top: 16px; }
+
+/* Marks the relationship sliders as a demonstration, not settings. */
+.stroke-demo { border-left: 3px solid var(--accent); padding: 6px 10px; background: var(--code-bg); border-radius: 0 6px 6px 0; }

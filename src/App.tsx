@@ -679,6 +679,7 @@ function App() {
         p2kWatts={fit?.p2kWatts}
         peakWatts={fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined}
         raceRate={parseRaceRate(raceRateInput)}
+        onScience={() => navigate('nerd')}
       />
 
 

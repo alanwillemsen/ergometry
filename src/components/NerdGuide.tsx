@@ -334,7 +334,89 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>8. Limitations</h2>
+        <h2>8. Stroke mechanics: split, rate, length, force and drag</h2>
+        <p>
+          The pacing model above works in watts and takes no account of how
+          the watts are made. The sliders under “How it works” are a separate
+          teaching model of one stroke. Nothing in it feeds a target split.
+        </p>
+        <p>
+          The monitor only sees work: how hard you pull, how far, and how
+          often. Work per stroke is average handle force <em>F</em> over the
+          drive times drive length <em>L</em>, and power is that times the
+          stroke rate <em>SR</em>:
+        </p>
+        <p className="eq">
+          P = F (N) · L (cm) · SR (spm) / 6000.
+        </p>
+        <p>
+          Drag factor is not in that sum, so the damper cannot change the
+          split. What it sets is the flywheel speed ω at a given power, and
+          through the sprocket (radius <em>r</em> = 14 mm) the handle speed{' '}
+          <em>v</em>, and so how long the drive takes. With{' '}
+          <em>k</em> = drag factor × 10<sup>−6</sup>:
+        </p>
+        <p className="eq">
+          P = k · ω<sup>3</sup>, &nbsp;&nbsp; v = r · (P / k)<sup>1/3</sup>,
+          &nbsp;&nbsp; t<sub>drive</sub> = L / v, &nbsp;&nbsp;
+          60 / SR = t<sub>drive</sub> · (1 + ratio),
+        </p>
+        <p>
+          where ratio is recovery time over drive time. The flywheel speeds
+          up through the drive and slows through the recovery, so using its
+          average speed for the drive is an approximation, good to a few
+          percent. Six quantities and two relations leave four free: the
+          split and any three of the rest.
+        </p>
+        <p>Three limits fence in the choices:</p>
+        <ul>
+          <li>
+            <strong>Reach.</strong> The drive is no longer than the top of
+            the length slider, 160 cm. That is a round figure for a tall
+            rower, not a measurement of the user.
+          </li>
+          <li>
+            <strong>Rushing.</strong> The recovery takes at least as long as
+            the drive (ratio ≥ 1).
+          </li>
+          <li>
+            <strong>Peak pull force.</strong> Muscle makes less force the
+            faster it shortens. Average pull force is taken to fall linearly
+            with handle speed, F ≤ F<sub>0</sub> · (1 − v / v<sub>0</sub>),
+            as measured for single maximal strokes on a Concept2 (Sprague et
+            al. 2007: pull power peaks at 3.25 m/s, so v<sub>0</sub> = 6.5
+            m/s). F<sub>0</sub> is scaled to the rower by setting the most a
+            stroke can average, F<sub>0</sub> · v<sub>0</sub> / 8 with the
+            recovery as long as the drive, equal to the profile’s peak power.
+            This is the limit for one all-out stroke; what can be held for
+            minutes is far lower, and is the pacing model’s business.
+          </li>
+        </ul>
+        <p>
+          When a slider moves, the unlocked ones take the smallest changes
+          (least squares in log coordinates) that keep both relations true,
+          sliding along a limit where one is met. Drag factor takes no share
+          of another slider’s change, since the damper does not move itself.
+        </p>
+        <p>
+          The same arithmetic checks a stroke rate prescribed in a workout.
+          Split and rate fix the work per stroke, P · 60 / SR. An interval is
+          marked as a heavy stroke when that is more than 120% of the work
+          per stroke of the rower’s 2K (2K power at their 2K race rate, 32
+          spm unless entered), a threshold chosen by judgement. It is marked
+          as more than one stroke can give when the force needed at full
+          reach exceeds the peak pull force on the heaviest drag.
+        </p>
+        <p>
+          The model says what is mechanically possible, not what it costs.
+          At the same split a different rate or drag can shift heart rate
+          by a few beats, but the effect is small and varies between rowers,
+          so the app does not estimate it or suggest a rate.
+        </p>
+      </section>
+
+      <section>
+        <h2>9. Limitations</h2>
         <ul>
           <li>
             <strong>Constant power per interval.</strong> The solver assumes
@@ -402,6 +484,12 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
               concept2.com/indoor-rowers/training/calculators
             </a>
             &nbsp;— the K = 2.80 power–pace relation.
+          </li>
+          <li>
+            Sprague RC, Martin JC, Davidson CJ, Farrar RP. <em>Force-velocity
+            and power-velocity relationships during maximal short-term rowing
+            ergometry.</em> Med Sci Sports Exerc 2007; 39: 358–364. — the
+            linear fall of pull force with handle speed.
           </li>
         </ol>
       </section>

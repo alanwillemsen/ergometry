@@ -21,6 +21,8 @@ interface StrokeTradeoffsProps {
   peakWatts?: number
   /** Their 2K race rate, when they have given one. */
   raceRate?: number | null
+  /** Opens the science page, where the equations are. */
+  onScience?: () => void
 }
 
 // Shown until there is a profile: a 7:00 2K (302 W) and the Competitive
@@ -88,21 +90,20 @@ const fromPos = (name: StrokeVar, pos: number) => {
   return strokeFromCoord(name, lo + (width * pos) / STEPS)
 }
 
-export function StrokeTradeoffs({ p2kWatts, peakWatts, raceRate }: StrokeTradeoffsProps) {
+export function StrokeTradeoffs({ p2kWatts, peakWatts, raceRate, onScience }: StrokeTradeoffsProps) {
   const p2k = p2kWatts && p2kWatts > 0 ? p2kWatts : FALLBACK_P2K
   const peak = peakWatts && peakWatts > p2k ? peakWatts : p2k * FALLBACK_PEAK_RATIO
   const rate = raceRate ?? DEFAULT_RACE_RATE
-  const hasProfile = !!p2kWatts && p2kWatts > 0
   return (
     <details className="how-it-works stroke-tradeoffs">
       <summary>Relationship between split, rate, length, force and drag</summary>
       {/* Keyed so a changed profile starts the sliders afresh. */}
-      <Sliders key={`${p2k}|${peak}|${rate}`} p2k={p2k} peak={peak} rate={rate} hasProfile={hasProfile} />
+      <Sliders key={`${p2k}|${peak}|${rate}`} p2k={p2k} peak={peak} rate={rate} onScience={onScience} />
     </details>
   )
 }
 
-function Sliders({ p2k, peak, rate, hasProfile }: { p2k: number; peak: number; rate: number; hasProfile: boolean }) {
+function Sliders({ p2k, peak, rate, onScience }: { p2k: number; peak: number; rate: number; onScience?: () => void }) {
   const limits = limitsFromPeakPower(peak)
   const [stroke, setStroke] = useState<StrokeState>(() => initialStroke(p2k, rate, limits))
   const [locked, setLocked] = useState(START_LOCKS)
@@ -146,35 +147,16 @@ function Sliders({ p2k, peak, rate, hasProfile }: { p2k: number; peak: number; r
       <p>
         <strong>Target splits are worked out from watts alone.</strong> They take no account of how you make
         those watts, and assume you row each piece at the rate, length and drag that suit you, as you did in the
-        2K they are based on. Nothing below changes a target. It shows how the same split can be rowed in
-        different ways.
+        2K they are based on.
+      </p>
+      <p className="stroke-demo">
+        <strong>For demonstration only.</strong> These sliders are not settings. They change nothing in your
+        profile, targets or workouts, and are not saved. They show how the same split can be rowed in different
+        ways.
       </p>
       <p>
-        These equations show what is mechanically possible, not what it costs you. At the same split, a different
-        rate or drag can feel different and shift your heart rate by a few beats, but the effect is small and
-        varies between rowers.
-      </p>
-      <p>
-        The monitor only sees work: how hard you pull, how far, and how often.
-      </p>
-      <p className="stroke-equation">watts = force (N) × length (cm) × rate (spm) ÷ 6000</p>
-      <p>
-        Drag factor is not in that sum, so the damper cannot change your split. What it changes is how fast the
-        handle moves at that split, and so how long the drive takes. Whatever is left of the stroke is the
-        recovery, and ratio is one against the other.
-      </p>
-      <p className="stroke-equation">
-        drive time = length ÷ handle speed<br />
-        ratio = recovery time ÷ drive time
-      </p>
-      <p>
-        Three limits fence in the choices: the drive stops at your reach, the recovery takes at least as long as
-        the drive, and muscle makes less force the faster it moves.
-      </p>
-      <p>
-        The split starts locked{hasProfile ? ' at your 2K split' : ' at a 7:00 2K'}. Move a slider and the unlocked
-        ones share the change. Lock whatever you want held. Drag factor is the exception: like the damper, it
-        stays where it is until you move it yourself.
+        Move a slider and the unlocked ones share the change. Lock whatever you want held. Drag factor stays
+        where it is until you move it yourself.
       </p>
 
       <div className="stroke-rows">
@@ -243,13 +225,19 @@ function Sliders({ p2k, peak, rate, hasProfile }: { p2k: number; peak: number; r
       </div>
 
       <p className="hint">
-        Try it: lock length and ratio, then lower the rate. It stops at once, because holding that length and
-        ratio at a lower rate needs a slower handle. Raise the drag factor instead and the rate comes down with it, the
-        force climbing as it does. Or lock rate and length and raise the drag: the ratio falls until the recovery
-        is as short as the drive. An illustration, not a measurement
-        of you: reach is fixed at {STROKE_RANGE.length.max} cm, and the muscle ceiling is scaled from{' '}
-        {hasProfile ? 'your' : 'a typical'} peak power ({Math.round(peak)} W).{' '}
+        Try it: lock length and ratio, then lower the rate. It stops, because that needs a heavier drag. Raise the
+        drag factor and the rate comes down with it.{' '}
         <button type="button" className="link-button" onClick={reset}>Reset</button>
+      </p>
+      <p className="hint">
+        An illustration, not a measurement of you. At the same split, a different rate or drag can feel different
+        and shift your heart rate by a few beats, but the effect is small and varies between rowers.
+        {onScience && (
+          <>
+            {' '}
+            <button type="button" className="link-button" onClick={onScience}>The maths →</button>
+          </>
+        )}
       </p>
     </div>
   )
