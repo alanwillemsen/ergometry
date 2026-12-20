@@ -46,7 +46,7 @@ const DESCRIPTIONS: Record<StrokeVar, string> = {
   rate: 'Strokes per minute.',
   length: 'How far the handle travels from catch to finish. The top of the slider is full reach.',
   force: 'Average pull on the handle through the drive.',
-  drag: 'What the damper sets. Higher drag slows the flywheel, and the handle with it.',
+  drag: 'The resistance the monitor measures, set by the damper lever (1 to 10) on the side of the flywheel. Higher drag slows the flywheel, and the handle with it.',
   ratio: 'Recovery time against drive time. The bottom of the slider is a recovery as short as the drive.',
 }
 
@@ -176,7 +176,10 @@ function Sliders({ p2k, peak, rate, onScience }: { p2k: number; peak: number; ra
               >
                 <LockIcon locked={locked[name]} />
               </button>
-              <label htmlFor={`stroke-${name}`}>{LABELS[name]}</label>
+              <label htmlFor={`stroke-${name}`}>
+                {LABELS[name]}
+                {name === 'drag' && <span className="stroke-label-note"> · set by the damper lever</span>}
+              </label>
               <span className="stroke-value">
                 {formatValue(name, stroke[name])}
                 {name === 'ratio' && ` · drive ${t.driveSeconds.toFixed(2)} s, recovery ${t.recoverySeconds.toFixed(2)} s`}

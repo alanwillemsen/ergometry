@@ -47,6 +47,7 @@ const GROUPS: { title: string; terms: { term: string; zone?: string; text: strin
     terms: [
       { term: 'Target colour', text: 'White: more than 2 seconds slower than target. Green: on target. Amber: close to the zone max, within 3 seconds at most. Red: faster than the zone max.' },
       { term: 'HR rising', text: 'On long steady rows, your heart rate has climbed more than 5% above where it settled early in the session while your pace stayed the same. Heat and not drinking are the usual causes.' },
+      { term: 'Drag factor', text: 'How quickly the flywheel slows down, as measured by the monitor. You set it with the damper lever (1 to 10) on the side of the flywheel, but it is not the same number: the same lever position gives a different drag factor on a dusty machine or at altitude. On the PM5, find it under More Options, Display Drag Factor.' },
       { term: 'PM5', text: 'The Concept2 performance monitor. The app connects to it over Bluetooth.' },
     ],
   },

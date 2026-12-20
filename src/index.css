@@ -2221,3 +2221,5 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
 
 /* Marks the relationship sliders as a demonstration, not settings. */
 .stroke-demo { border-left: 3px solid var(--accent); padding: 6px 10px; background: var(--code-bg); border-radius: 0 6px 6px 0; }
+
+.stroke-label-note { font-weight: 400; color: var(--text); font-size: 0.8125rem; }
