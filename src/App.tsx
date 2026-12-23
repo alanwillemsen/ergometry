@@ -301,7 +301,11 @@ function App() {
   const initialRoute: Route = useMemo(() => {
     const r = routeFromPath(location.pathname)
     if (r) return r
-    return isFirstTimeLike(loadState()) ? 'profile' : 'workouts'
+    const saved = loadState()
+    // With a training plan, the app opens on it: what to row today. Shared
+    // profile and workout links (a hash, no path) keep their own landing tab.
+    if (!location.hash && (saved?.planText ?? '').trim() !== '') return 'plan'
+    return isFirstTimeLike(saved) ? 'profile' : 'workouts'
   }, [])
   const [route, setRouteState] = useState<Route>(initialRoute)
   const [lastTab, setLastTab] = useState<Tab>(initialRoute === 'nerd' ? 'profile' : initialRoute)

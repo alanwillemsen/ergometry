@@ -38,3 +38,13 @@ describe('formatSplit', () => {
     expect(formatSplit(120.4)).toBe('2:00.4')
   })
 })
+
+describe('seconds that round up to a whole minute', () => {
+  it('carry into the minutes', () => {
+    expect(formatSplit(119.96)).toBe('2:00.0')
+    expect(formatSplit(59.97)).toBe('1:00.0')
+    expect(formatSplit(119.94)).toBe('1:59.9')
+    expect(formatTime(419.96)).toBe('7:00.0')
+    expect(formatTime(3599.96)).toBe('1:00:00.0')
+  })
+})

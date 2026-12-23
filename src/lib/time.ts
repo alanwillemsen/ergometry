@@ -3,7 +3,8 @@
 
 export function formatTime(totalSeconds: number): string {
   if (!isFinite(totalSeconds) || totalSeconds < 0) return '—'
-  const total = totalSeconds
+  // Round to tenths first, so 119.96 reads 2:00.0 and not 1:60.0.
+  const total = Math.round(totalSeconds * 10) / 10
   const h = Math.floor(total / 3600)
   const m = Math.floor((total % 3600) / 60)
   const s = total - h * 3600 - m * 60
@@ -14,8 +15,9 @@ export function formatTime(totalSeconds: number): string {
 
 export function formatSplit(seconds: number): string {
   if (!isFinite(seconds) || seconds <= 0) return '—'
-  const m = Math.floor(seconds / 60)
-  const s = seconds - m * 60
+  const tenths = Math.round(seconds * 10)
+  const m = Math.floor(tenths / 600)
+  const s = (tenths - m * 600) / 10
   return `${m}:${s.toFixed(1).padStart(4, '0')}`
 }
 
