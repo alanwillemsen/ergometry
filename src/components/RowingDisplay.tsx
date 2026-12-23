@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PM5Connection, PM5StrokeRecord, PM5Telemetry } from '../lib/pm5'
 import { paceZone } from '../model/pacing'
-import { driftSessions, liveDrift, rowDriftMessage, sessionStrokes, workoutDrift } from '../model/drift'
+import { DRIFT_WARN_PCT, driftBaseline, driftSessions, hrTrace, rowDriftMessage, sessionStrokes, workoutDrift } from '../model/drift'
 import type { Workout, WorkoutPrediction } from '../model/workouts'
 import { advanceTiming, estimateRemaining, startTiming, type TimingReport } from '../model/eta'
 import { formatSplit, formatDuration } from '../lib/time'
@@ -14,7 +14,7 @@ export interface RowingDisplayProps {
   conn: PM5Connection
   concept2: Concept2State
   // Fastest split still inside the zone, per interval; null where the
-  // interval is not a UT2 or UT1 piece. Shown as "max" under the target.
+  // interval is not a UT2 or UT1 piece. Rowing faster turns the target red.
   maxSplits?: Array<number | null>
   // Training zone each interval's split lands in; falls back to the picked band.
   zones?: string[]
@@ -62,12 +62,16 @@ function timingReport(t: PM5Telemetry, lastInterval: number): TimingReport {
 // Live pace is averaged over this many strokes (about 15 s) so one hard
 // stroke does not trip the "faster than max" colour.
 const LIVE_PACE_STROKES = 5
+// How long into a row with no heart rate the crossed-out heart stays up.
+const NO_HR_REMINDER_SECONDS = 20
 
 export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, zones, onClose, onRestart }: RowingDisplayProps) {
   const [telemetry, setTelemetry] = useState<PM5Telemetry | null>(() => conn.getTelemetry())
   // Per-stroke records so far. They carry heart rate and stroke pace, and
   // live in the connection, so closing and reopening the display loses nothing.
   const [strokes, setStrokes] = useState<PM5StrokeRecord[]>(() => conn.getStrokes())
+  // Heart rate once a second on the whole-workout clock, rests included.
+  const [heartRates, setHeartRates] = useState(() => conn.getHeartRates())
   const [isFullscreen, setIsFullscreen] = useState(false)
   // User-initiated early end. Decouples our "show DONE" decision from the
   // PM5's workoutState so a rower whose plans changed can upload partial
@@ -91,6 +95,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     return conn.onTelemetry((t) => {
       setTelemetry({ ...t })
       setStrokes(conn.getStrokes())
+      setHeartRates(conn.getHeartRates())
       setTiming((prev) => advanceTiming(prev, timingReport(t, lastInterval)))
     })
   }, [conn, lastInterval])
@@ -226,19 +231,19 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     () => driftSessions(zoned).find((g) => g.includes(intervalIdx)),
     [zoned, intervalIdx],
   )
-  const drift = useMemo(
+  // The rower's settled heart rate (minutes 15 to 20 of the session), drawn
+  // as the level line on the heart-rate trace.
+  const hrBaseline = useMemo(
     () =>
-      // Until this interval has a stroke of its own there is nothing current
-      // to show; without this the last interval's reading lingers after a rest.
-      isZonePiece && session && pieceStrokes.length > 0
-        ? liveDrift(
+      isZonePiece && session
+        ? (driftBaseline(
             sessionStrokes(
               strokes,
               session.filter((i) => i <= intervalIdx),
             ),
-          )
-        : null,
-    [isZonePiece, session, strokes, intervalIdx, pieceStrokes.length],
+          ) ?? undefined)
+        : undefined,
+    [isZonePiece, session, strokes, intervalIdx],
   )
   const livePace = useMemo(() => {
     // Pace from the erg's own clock and distance across the last few strokes.
@@ -250,14 +255,13 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     const meters = last[last.length - 1].distanceMeters - last[0].distanceMeters
     return seconds > 0 && meters > 0 ? (500 * seconds) / meters : null
   }, [pieceStrokes])
-  // Colour of the target: green on target, amber close to the max, red past
-  // it, plain white when slower than the target or before a pace is known.
+  // Colour of the target: green while in the zone, red when faster than its
+  // max (so in the next zone), plain white before a pace is known.
   const zone =
     !isResting && !isEnded && maxSplit !== null && livePace !== null
-      ? paceZone(livePace, targetSplit, maxSplit)
+      ? paceZone(livePace, maxSplit)
       : null
-  const zoneClass = zone && zone !== 'slow' ? ` is-${zone}` : ''
-  const showHr = !isResting && !isEnded && drift !== null && drift.state !== 'no-hr'
+  const zoneClass = zone ? ` is-${zone}` : ''
 
   // After the row: drift over the longest piece, when it qualifies.
   const driftSummary = useMemo(
@@ -333,6 +337,26 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
     }
   }
 
+  // Heart rate so far, drawn above the bar on the bar's own time axis, rests
+  // included. The dashed line is the settled rate once there is one, and the
+  // trace changes colour where it runs more than DRIFT_WARN_PCT above it.
+  const trace = useMemo(
+    () => hrTrace(heartRates.map((s) => ({ t: s.elapsedSeconds, hr: s.heartRate })), hrBaseline),
+    [heartRates, hrBaseline],
+  )
+  const traceY = (hr: number) => (trace ? 100 - ((hr - trace.lo) / (trace.hi - trace.lo)) * 100 : 0)
+  const driftLine = hrBaseline !== undefined ? hrBaseline * (1 + DRIFT_WARN_PCT / 100) : undefined
+  // A heart rides the end of the line. With no reading it is crossed out: at
+  // the start as a reminder to connect a monitor, gone once the row is under
+  // way so it does not nag rowers without one, and back if readings stop.
+  const hrNow = telemetry?.heartRate ?? 0
+  const everHr = hrNow > 0 || heartRates.some((s) => s.heartRate > 0)
+  const heartOff = hrNow <= 0 && (everHr || elapsed < NO_HR_REMINDER_SECONDS)
+  const drifting = driftLine !== undefined && hrNow > driftLine
+  const lastSeg = trace?.segments[trace.segments.length - 1]
+  const tip = lastSeg?.[lastSeg.length - 1]
+  const showTrace = eta !== null && totalSeconds > 0 && (everHr || heartOff)
+
   const canUpload =
     isEnded &&
     (concept2.status === 'connected' ||
@@ -405,22 +429,17 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
                 {isResting ? 'REST' : formatSplit(targetSplit)}
               </div>
               {!isResting && <div className="rd-target-unit">/500m target</div>}
-              {!isResting && maxSplit !== null && (
-                <div className={`rd-max${zone === 'near' || zone === 'over' ? zoneClass : ''}`}>
-                  max {formatSplit(maxSplit)}
-                </div>
-              )}
               {!isResting && intervalNotes && (
                 <div className="rd-notes">{intervalNotes}</div>
-              )}
-              {nextLine && (
-                <div className="rd-target-next">
-                  {nextLine.label} {nextLine.value}
-                </div>
               )}
             </>
           )}
         </div>
+        {!isEnded && nextLine && (
+          <div className="rd-target-next">
+            {nextLine.label} {nextLine.value}
+          </div>
+        )}
         <div className="rd-interval">
           <div className="rd-interval-counts">
             <span className="rd-interval-cur">{intervalIdx + 1}</span>
@@ -428,13 +447,6 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
             <span className="rd-interval-total">{totalIntervals}</span>
           </div>
           <div className="rd-interval-label">interval</div>
-          {showHr && (
-            <div className={`rd-hr${drift.state === 'warn' ? ' is-warn' : ''}`}>
-              <span className="rd-hr-value">♥ {Math.round(drift.hr)}</span>
-              {drift.state === 'warn' && <div className="rd-hr-msg">HR rising</div>}
-              {drift.state === 'erratic' && <div className="rd-hr-msg">HR jumping</div>}
-            </div>
-          )}
         </div>
         <div className="rd-progress">
           {isEnded ? (
@@ -478,6 +490,60 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
                 <span className="rd-stop-icon" aria-hidden="true" />
               </button>
               <span className="rd-time" aria-label="Time rowed">{formatDuration(elapsed)}</span>
+              <div className="rd-bar-wrap">
+              {showTrace && (
+                <div className={`rd-hr-trace${drifting ? ' is-warn' : ''}`}>
+                <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+                  {trace && driftLine !== undefined && (
+                    <defs>
+                      <clipPath id="rd-hr-under">
+                        <rect x="-50" y={traceY(driftLine)} width="1100" height="1000" />
+                      </clipPath>
+                      <clipPath id="rd-hr-over">
+                        <rect x="-50" y={traceY(driftLine) - 1000} width="1100" height="1000" />
+                      </clipPath>
+                    </defs>
+                  )}
+                  {trace && hrBaseline !== undefined && (
+                    <line
+                      className="rd-hr-trace-base"
+                      x1="0"
+                      x2="1000"
+                      y1={traceY(hrBaseline)}
+                      y2={traceY(hrBaseline)}
+                    />
+                  )}
+                  {trace &&
+                    (driftLine !== undefined ? (['under', 'over'] as const) : ([null] as const)).map((part) => (
+                      <g
+                        key={part ?? 'all'}
+                        className={part === 'over' ? 'rd-hr-trace-over' : undefined}
+                        clipPath={part ? `url(#rd-hr-${part})` : undefined}
+                      >
+                        {trace.segments.map((seg, k) => (
+                          <polyline
+                            key={k}
+                            points={seg
+                              .map((pt) => `${((pt.x / totalSeconds) * 1000).toFixed(1)},${(100 - pt.y * 100).toFixed(1)}`)
+                              .join(' ')}
+                          />
+                        ))}
+                      </g>
+                    ))}
+                </svg>
+                <span
+                  className={`rd-hr-heart${heartOff ? ' is-off' : ''}`}
+                  role="img"
+                  aria-label={heartOff ? 'No heart rate reading' : 'Heart rate'}
+                  style={{
+                    left: `${tip ? Math.min(100, (tip.x / totalSeconds) * 100) : 0}%`,
+                    top: `${tip ? 100 - tip.y * 100 : 50}%`,
+                  }}
+                >
+                  ♥
+                </span>
+                </div>
+              )}
               <div className="rd-progress-bar">
                 <div
                   className="rd-progress-fill"
@@ -493,6 +559,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
                 {marks.map((m, k) => (
                   <span key={k} className="rd-progress-mark" style={{ left: `${m * 100}%` }} />
                 ))}
+              </div>
               </div>
               {eta && (
                 <span

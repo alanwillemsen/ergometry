@@ -284,6 +284,9 @@ export interface PM5Telemetry {
   // Latest stroke rate (strokes/min) from 0x0032 Additional Status 1 byte 5.
   // 0 when no recent stroke / pre-workout.
   strokeRateSpm: number
+  // Latest heart rate (bpm) from 0x0032 Additional Status 1 byte 6. 0 when
+  // no monitor is paired or it has no reading.
+  heartRate: number
   // True once the PM has entered a terminal workout state at least once.
   // Sticky — subsequent non-terminal states do not clear it, so a button
   // that appears at end-of-workout doesn't blink away on the next poll.
@@ -333,6 +336,13 @@ export interface PM5StrokeRecord {
   strokeCount: number
   // Latest HR sample seen on 0x0032 at the moment this stroke fired. 0 means
   // no HRM was paired (or the PM5 reported its sentinel "invalid" code).
+  heartRate: number
+}
+
+// Heart rate about once a second on the whole-workout clock, rests included
+// (strokes only carry it while rowing). heartRate 0 means no reading.
+export interface PM5HeartSample {
+  elapsedSeconds: number
   heartRate: number
 }
 
@@ -528,6 +538,8 @@ export interface PM5Connection {
   // stroke-data characteristic was unavailable or no strokes have fired.
   // Returns a snapshot — safe to mutate.
   getStrokes(): PM5StrokeRecord[]
+  // Heart rate through the whole workout so far, rests included.
+  getHeartRates(): PM5HeartSample[]
   // Per-split/interval records, in the order they fired.
   getSplits(): PM5SplitRecord[]
   // The PM5's end-of-workout figures, or null when none have arrived.
@@ -670,6 +682,7 @@ export async function connectPM5(): Promise<PM5Connection> {
   // upload's per-stroke `hr` field is populated; 0 = no HRM (PM5 sentinel
   // 0xFF or characteristic never fired).
   let lastHeartRate = 0
+  let heartRates: PM5HeartSample[] = []
   // 0x0038 records by split number, merged into the splits when they are read
   // (the two characteristics fire at the same boundary, in either order).
   let splitExtras = new Map<number, PM5SplitExtra>()
@@ -727,7 +740,17 @@ export async function connectPM5(): Promise<PM5Connection> {
           rowingState,
           strokeState,
           strokeRateSpm: lastStrokeRateSpm,
+          heartRate: lastHeartRate,
           isEnded: endedSticky,
+        }
+        // One heart-rate sample a second while the workout clock is running.
+        const lastSample = heartRates[heartRates.length - 1]
+        if (
+          !endedSticky &&
+          telemetry.elapsedSeconds > 0 &&
+          (!lastSample || telemetry.elapsedSeconds - lastSample.elapsedSeconds >= 1)
+        ) {
+          heartRates.push({ elapsedSeconds: telemetry.elapsedSeconds, heartRate: lastHeartRate })
         }
         emit()
       })
@@ -805,7 +828,7 @@ export async function connectPM5(): Promise<PM5Connection> {
         // waiting for the next 0x0031 fire (~1 s). General Status drives
         // most fields; if it hasn't fired yet, leave telemetry untouched.
         if (telemetry) {
-          telemetry = { ...telemetry, strokeRateSpm: lastStrokeRateSpm }
+          telemetry = { ...telemetry, strokeRateSpm: lastStrokeRateSpm, heartRate: lastHeartRate }
           emit()
         }
       })
@@ -900,6 +923,7 @@ export async function connectPM5(): Promise<PM5Connection> {
     lastSplitRawElapsed  = 0
     lastSplitRawMeters   = 0
     lastHeartRate        = 0
+    heartRates           = []
     lastStrokeRateSpm    = 0
     splitExtras          = new Map()
     summary              = null
@@ -929,6 +953,7 @@ export async function connectPM5(): Promise<PM5Connection> {
       return () => { listeners.delete(fn) }
     },
     getStrokes: () => strokes.slice(),
+    getHeartRates: () => heartRates.slice(),
     getSplits,
     getSummary,
     resetTelemetry,

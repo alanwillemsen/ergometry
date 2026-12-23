@@ -1498,14 +1498,16 @@ code {
   flex: 1;
   display: grid;
   grid-template-columns: 3fr 2fr;
-  grid-template-rows: 1fr auto;
+  /* Target and interval count, then the "next" line across the full width,
+     centred as a block between two spare rows; the timeline sits at the bottom. */
+  grid-template-rows: 1fr auto auto 1fr auto;
   gap: 2vh 4vw;
   padding: 3vh 4vw 4vh;
   min-height: 0;
 }
 .rd-target {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1526,34 +1528,10 @@ code {
   color: #3aa03a;
   letter-spacing: 0.04em;
 }
-/* Rowing faster than the zone's max: the big number itself turns amber, so
-   the warning reads without glasses. */
+/* Green while the live pace is in the zone, red once it is faster than the
+   zone's max. */
 .rd-target-value.is-on { color: #3ddc5a; }
-.rd-target-value.is-near { color: #ffb020; }
 .rd-target-value.is-over { color: #ff4d4d; }
-.rd-max {
-  font-size: 11vh;
-  color: #999;
-  margin-top: 1vh;
-  letter-spacing: 0.03em;
-  line-height: 0.95;
-}
-.rd-max.is-near { color: #ffb020; font-weight: 700; }
-.rd-max.is-over { color: #ff4d4d; font-weight: 700; }
-.rd-hr {
-  margin-top: 3vh;
-  font-size: 11vh;
-  line-height: 1;
-  color: #ddd;
-  text-align: center;
-}
-.rd-hr.is-warn { color: #ffb020; }
-.rd-hr-msg {
-  margin-top: 1vh;
-  font-size: 6vh;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-}
 .rd-summary {
   margin-top: 3vh;
   font-size: 4.5vh;
@@ -1568,9 +1546,13 @@ code {
   letter-spacing: 0.05em;
 }
 .rd-target-next {
-  font-size: 13vh;
+  grid-column: 1 / -1;
+  grid-row: 3;
+  /* One line: 17 characters ("next split 2:10.2") must fit a narrow screen. */
+  font-size: min(13vh, 8.4vw);
+  white-space: nowrap;
   color: #666;
-  margin-top: 1vh;
+  margin-top: -1vh;
   letter-spacing: 0.03em;
   line-height: 0.9;
 }
@@ -1587,7 +1569,7 @@ code {
 }
 .rd-interval {
   grid-column: 2;
-  grid-row: 1;
+  grid-row: 2;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -1625,7 +1607,7 @@ code {
 }
 .rd-progress {
   grid-column: 1 / -1;
-  grid-row: 2;
+  grid-row: 5;
 }
 /* Timeline, as on a video player: time rowed, the bar, time left. */
 .rd-timeline {
@@ -1643,8 +1625,63 @@ code {
   white-space: nowrap;
 }
 .rd-time-left { color: #ccc; }
-.rd-progress-bar {
+.rd-bar-wrap {
   flex: 1;
+  position: relative;
+}
+/* Heart rate so far, sitting on top of the bar and sharing its time axis. */
+.rd-hr-trace {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 1vh);
+  width: 100%;
+  height: 9vh;
+  pointer-events: none;
+}
+.rd-hr-trace svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+/* Heart at the end of the line, as if drawing it. */
+.rd-hr-heart {
+  position: absolute;
+  transform: translate(10%, -50%);
+  font-size: 6vh;
+  line-height: 1;
+  color: #ddd;
+}
+.rd-hr-trace.is-warn .rd-hr-heart { color: #ffb020; }
+/* No reading: dimmed and crossed out. */
+.rd-hr-heart.is-off { color: #999; font-size: 8vh; }
+.rd-hr-heart.is-off::before,
+.rd-hr-heart.is-off::after {
+  content: '';
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 50%;
+  border-top: 0.6vh solid #ff5a5a;
+  border-radius: 1vh;
+}
+.rd-hr-heart.is-off::before { transform: translateY(-50%) rotate(45deg); }
+.rd-hr-heart.is-off::after { transform: translateY(-50%) rotate(-45deg); }
+.rd-hr-trace polyline {
+  fill: none;
+  stroke: #999;
+  stroke-width: 0.5vh;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.rd-hr-trace-over polyline { stroke: #ffb020; }
+.rd-hr-trace-base {
+  stroke: #777;
+  stroke-width: 0.3vh;
+  stroke-dasharray: 1vh 1vh;
+  vector-effect: non-scaling-stroke;
+}
+.rd-progress-bar {
   position: relative;
   height: 4vh;
   background: #1a1a1a;

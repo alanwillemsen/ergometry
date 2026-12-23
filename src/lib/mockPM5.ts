@@ -22,6 +22,7 @@ import type {
   PM5Telemetry,
   PM5TelemetryListener,
   PM5StrokeRecord,
+  PM5HeartSample,
   PM5SplitRecord,
 } from './pm5'
 
@@ -84,6 +85,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
   const listeners = new Set<PM5TelemetryListener>()
   let telemetry: PM5Telemetry | null = null
   let strokes: PM5StrokeRecord[] = []
+  let heartRates: PM5HeartSample[] = []
   let splits: PM5SplitRecord[] = []
   let tickHandle: ReturnType<typeof setInterval> | null = null
   // Disconnect listeners aren't fired in the mock — we only honour the
@@ -109,6 +111,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
   ) => {
     stopMockWorkout()
     strokes = []
+    heartRates = []
     splits = []
 
     // Track simulation time via wall-clock deltas so a paused tab (which
@@ -127,6 +130,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
     let endedSticky = false
     let strokeCount = 0
     let workSeconds = 0
+    let workHeartRate = mockHeartRate(0, 0, true, opts)
     let lastStrokeAt = -10  // seconds; primes the first stroke quickly
 
     // Advance the simulation by `dt` simulated seconds (at most 1).
@@ -264,6 +268,17 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
             ? WS_INTERVAL_WORK_DISTANCE
             : WS_INTERVAL_WORK_TIME
 
+      // Heart rate now: the work curve while rowing; in a rest it falls away
+      // from where the work left it, towards the 15% dip the next interval
+      // climbs back from.
+      if (phase === 'work') workHeartRate = mockHeartRate(workSeconds, phaseElapsed, intervalIdx === 0, opts)
+      const liveHr =
+        phase === 'rest' ? Math.round(workHeartRate * (1 - 0.15 * (1 - Math.exp(-phaseElapsed / 20)))) : workHeartRate
+      const lastSample = heartRates[heartRates.length - 1]
+      if (!endedSticky && (!lastSample || elapsedTotal - lastSample.elapsedSeconds >= 1)) {
+        heartRates.push({ elapsedSeconds: elapsedTotal, heartRate: liveHr })
+      }
+
       telemetry = {
         elapsedSeconds: elapsedTotal,
         elapsedMeters: elapsedMetersTotal,
@@ -274,6 +289,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
         rowingState: phase === 'work' && !endedSticky ? 1 : 0,
         strokeState: phase === 'work' && !endedSticky ? 4 : 0,
         strokeRateSpm: liveSpm,
+        heartRate: liveHr,
         isEnded: endedSticky,
       }
     }
@@ -305,6 +321,7 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
       rowingState: 1,
       strokeState: 4,
       strokeRateSpm: 22,
+      heartRate: workHeartRate,
       isEnded: false,
     }
     emit()
@@ -341,11 +358,13 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
     },
     // Snapshots, like the real connection: callers compare by reference.
     getStrokes: () => strokes.slice(),
+    getHeartRates: () => heartRates.slice(),
     getSplits: () => splits.slice(),
     getSummary: () => null,
     resetTelemetry: () => {
       telemetry = null
       strokes = []
+      heartRates = []
       splits = []
     },
     startMockWorkout,

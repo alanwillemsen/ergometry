@@ -139,6 +139,17 @@ export function liveDrift(samples: HrSample[]): LiveDrift {
   return d
 }
 
+// The rower's settled heart rate: the average over minutes 15 to 20 of the
+// session's work time. Null until the session is 20 minutes in.
+export function driftBaseline(samples: ReadonlyArray<HrSample>): number | null {
+  const valid = samples.filter((s) => s.hr > 0)
+  if (valid.length === 0 || valid[valid.length - 1].t < DRIFT_BASELINE_END_SECONDS) return null
+  const base = valid
+    .filter((s) => !s.unsettled && s.t >= DRIFT_SETTLE_SECONDS && s.t < DRIFT_BASELINE_END_SECONDS)
+    .map((s) => s.hr)
+  return base.length < 2 ? null : mean(base)
+}
+
 // The reading from these samples alone, with no memory of earlier readings.
 function driftAt(valid: HrSample[]): LiveDrift {
   if (valid.length === 0) return { state: 'no-hr' }
@@ -151,17 +162,12 @@ function driftAt(valid: HrSample[]): LiveDrift {
     .filter((s) => s.t > now - DRIFT_WINDOW_SECONDS && !!s.unsettled === !!last.unsettled)
     .map((s) => s.hr)
   const hr = mean(recent)
-  const base = valid
-    .filter((s) => !s.unsettled && s.t >= DRIFT_SETTLE_SECONDS && s.t < DRIFT_BASELINE_END_SECONDS)
-    .map((s) => s.hr)
-  if (last.unsettled || now < DRIFT_BASELINE_END_SECONDS || base.length < 2) {
-    return { state: 'settling', hr }
-  }
+  const baseline = driftBaseline(valid)
+  if (last.unsettled || baseline === null) return { state: 'settling', hr }
   const jumps = hrJumps(valid)
   if (jumps.length > 0 && now - jumps[jumps.length - 1] < HR_JUMP_MEMORY_SECONDS) {
     return { state: 'erratic', hr }
   }
-  const baseline = mean(base)
   const deltaBeats = hr - baseline
   const pct = (deltaBeats / baseline) * 100
   if (pct <= DRIFT_WARN_PCT) return { state: 'ok', hr, baseline, deltaBeats, pct }
@@ -174,6 +180,69 @@ function driftAt(valid: HrSample[]): LiveDrift {
     trend.length >= 3 && trend[trend.length - 1].t - trend[0].t >= DRIFT_TREND_MIN_SPAN_SECONDS
   const rising = !judged || ((slope(trend) * 600) / baseline) * 100 > DRIFT_RISING_PCT
   return { state: rising ? 'warn' : 'level', hr, baseline, deltaBeats, pct }
+}
+
+// ── Heart-rate trace ────────────────────────────────────────────────────────
+// The raw readings as a line for the fullscreen display, so the rower can
+// judge drift, and spot a bad sensor, by eye. Nothing is smoothed: a dropout
+// or a jump should look like one.
+
+// A silence this long between readings breaks the line (a rest, or the
+// sensor dropping out).
+export const HR_TRACE_GAP_SECONDS = 15
+// The vertical scale never spans fewer beats than this, so ordinary
+// beat-to-beat wobble does not fill the height.
+export const HR_TRACE_MIN_SPAN = 20
+const HR_TRACE_PAD = 3
+
+export interface HrTrace {
+  /** Unbroken runs of readings; x is seconds, y is 0 (bottom) to 1 (top). */
+  segments: Array<Array<{ x: number; y: number }>>
+  /** Heart rate at the bottom and top edges. */
+  lo: number
+  hi: number
+}
+
+/**
+ * `readings` in time order; hr 0 means no reading. The scale follows the 5th
+ * to 95th percentile, so one wild reading pins to an edge instead of
+ * flattening everything else. `include` (the drift baseline) is kept in view.
+ */
+export function hrTrace(
+  readings: ReadonlyArray<{ t: number; hr: number }>,
+  include?: number,
+): HrTrace | null {
+  const hrs = readings.filter((r) => r.hr > 0).map((r) => r.hr).sort((a, b) => a - b)
+  if (hrs.length < 2) return null
+  let lo = hrs[Math.floor(0.05 * (hrs.length - 1))]
+  let hi = hrs[Math.ceil(0.95 * (hrs.length - 1))]
+  if (include !== undefined) {
+    lo = Math.min(lo, include)
+    hi = Math.max(hi, include)
+  }
+  const short = HR_TRACE_MIN_SPAN - 2 * HR_TRACE_PAD - (hi - lo)
+  if (short > 0) {
+    lo -= short / 2
+    hi += short / 2
+  }
+  lo -= HR_TRACE_PAD
+  hi += HR_TRACE_PAD
+  const segments: HrTrace['segments'] = []
+  let run: HrTrace['segments'][number] | null = null
+  let lastT = -Infinity
+  for (const r of readings) {
+    if (r.hr <= 0) {
+      run = null
+      continue
+    }
+    if (!run || r.t - lastT > HR_TRACE_GAP_SECONDS) {
+      run = []
+      segments.push(run)
+    }
+    run.push({ x: r.t, y: Math.min(1, Math.max(0, (r.hr - lo) / (hi - lo))) })
+    lastT = r.t
+  }
+  return { segments, lo, hi }
 }
 
 // ── After the row ───────────────────────────────────────────────────────────

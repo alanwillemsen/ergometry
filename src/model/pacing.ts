@@ -455,25 +455,16 @@ export function bandPower(band: Band, cpWatts: number): number {
   }
 }
 
-// How a live split sits against a zone's target and max, for the colour of
-// the fullscreen target. Splits are seconds per 500 m, so smaller is faster.
-//   slow   more than PACE_TARGET_TOLERANCE slower than the target
-//   on     from there up to PACE_NEAR_MAX short of the max
-//   near   within PACE_NEAR_MAX of the max
-//   over   faster than the max by more than PACE_OVER_MARGIN
-// The margins are starting values chosen for readability, not measurements.
-export const PACE_TARGET_TOLERANCE = 2
-export const PACE_NEAR_MAX = 3
+// Whether a live split is still inside its zone, for the colour of the
+// fullscreen target. Splits are seconds per 500 m, so smaller is faster.
+//   on     at the zone's max split or slower
+//   over   faster than the max by more than PACE_OVER_MARGIN, so in the next zone
+// The margin is a starting value chosen for readability, not a measurement.
 export const PACE_OVER_MARGIN = 0.5
-export type PaceZone = 'slow' | 'on' | 'near' | 'over'
+export type PaceZone = 'on' | 'over'
 
-export function paceZone(liveSplit: number, targetSplit: number, maxSplit: number): PaceZone {
-  if (liveSplit < maxSplit - PACE_OVER_MARGIN) return 'over'
-  // A narrow zone keeps at least half its width for "on".
-  const near = Math.min(PACE_NEAR_MAX, (targetSplit - maxSplit) / 2)
-  if (liveSplit < maxSplit + near) return 'near'
-  if (liveSplit <= targetSplit + PACE_TARGET_TOLERANCE) return 'on'
-  return 'slow'
+export function paceZone(liveSplit: number, maxSplit: number): PaceZone {
+  return liveSplit < maxSplit - PACE_OVER_MARGIN ? 'over' : 'on'
 }
 
 // ── Training zones for a whole workout ──────────────────────────────────────

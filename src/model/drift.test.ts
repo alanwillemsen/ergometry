@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   driftSessions,
   hrJumps,
+  hrTrace,
+  HR_TRACE_MIN_SPAN,
   liveDrift,
   rowDrift,
   rowDriftMessage,
@@ -325,26 +327,18 @@ describe('zone max', () => {
 })
 
 describe('paceZone', () => {
-  // UT2 for a 7:54.8 2K, Competitive tier: target 2:27.1, max 2:20.0.
-  const z = (live: number) => paceZone(live, 147.1, 140.0)
+  // UT2 for a 7:54.8 2K, Competitive tier: max 2:20.0.
+  const z = (live: number) => paceZone(live, 140.0)
 
-  it('colours the splits of a real 3 x 20 min row', () => {
-    expect(z(141.1)).toBe('near')
-    expect(z(145.5)).toBe('on')
+  it('is on anywhere in the zone, however slow', () => {
+    expect(z(141.1)).toBe('on')
     expect(z(147.0)).toBe('on')
+    expect(z(160.0)).toBe('on')
   })
 
-  it('is over only past the max, and slow well behind the target', () => {
+  it('is over only past the max', () => {
     expect(z(139.4)).toBe('over')
-    expect(z(139.8)).toBe('near')
-    expect(z(143.1)).toBe('on')
-    expect(z(149.0)).toBe('on')
-    expect(z(149.2)).toBe('slow')
-  })
-
-  it('keeps half of a narrow zone for on-target', () => {
-    expect(paceZone(137.5, 138, 134)).toBe('on')
-    expect(paceZone(135.5, 138, 134)).toBe('near')
+    expect(z(139.8)).toBe('on')
   })
 })
 
@@ -416,5 +410,31 @@ describe('time left to exhaustion', () => {
     expect(formatTimeLeft({ kind: 'seconds', seconds: 200 })).toBe('about 3.5 min left')
     expect(formatTimeLeft({ kind: 'seconds', seconds: 42 })).toBe('about 40 s left')
     expect(formatTimeLeft({ kind: 'empty' })).toBe('nothing left')
+  })
+})
+
+describe('hrTrace', () => {
+  const steady = Array.from({ length: 100 }, (_, i) => ({ t: i * 3, hr: 140 + (i % 2) }))
+
+  it('keeps a minimum span so wobble stays small', () => {
+    const tr = hrTrace(steady)!
+    expect(tr.hi - tr.lo).toBe(HR_TRACE_MIN_SPAN)
+    expect(tr.segments).toHaveLength(1)
+  })
+
+  it('breaks the line at a dropout and at a silence', () => {
+    const r = steady.map((s, i) => (i === 50 ? { ...s, hr: 0 } : i >= 80 ? { ...s, t: s.t + 60 } : s))
+    expect(hrTrace(r)!.segments.map((s) => s.length)).toEqual([50, 29, 20])
+  })
+
+  it('pins one wild reading to the edge without rescaling', () => {
+    const r = steady.map((s, i) => (i === 50 ? { ...s, hr: 220 } : s))
+    const tr = hrTrace(r)!
+    expect(tr.hi).toBeLessThan(160)
+    expect(tr.segments[0][50].y).toBe(1)
+  })
+
+  it('keeps the baseline in view', () => {
+    expect(hrTrace(steady, 120)!.lo).toBeLessThan(120)
   })
 })
