@@ -89,6 +89,13 @@ export type FinalDay = '2k test' | '6k test' | '1k test' | 'Race' | '1k race'
 
 const isOneK = (finalDay: FinalDay) => finalDay === '1k test' || finalDay === '1k race'
 
+/**
+ * What ends a cycle that is not the last. 'alternate' swaps between a 2K and
+ * a 6K, counted back from the final day so the test before it is the other
+ * distance. 'none' ends the cycle on its taper week with no test.
+ */
+export type MidTest = 'alternate' | '2k test' | '6k test' | 'none'
+
 export interface AtrOptions {
   /** The day of the test or race the plan builds to. */
   endDate: string
@@ -99,6 +106,10 @@ export interface AtrOptions {
   /** The day with nothing planned: 0 = Monday … 6 = Sunday. */
   restDay: number
   finalDay: FinalDay
+  /** The longest one cycle may run, in weeks. Left out = ATR_MAX_CYCLE_WEEKS. */
+  cycleWeeks?: number
+  /** The test that ends each earlier cycle. Left out = 'alternate'. */
+  midTest?: MidTest
   /** The most work time one session may be given when weeks are fitted to the targets. */
   maxSessionMinutes?: number
 }
@@ -167,18 +178,54 @@ export function atrCycle(weeks: number): AtrCycle {
   return { accumulation: n - realization - transmutation, transmutation, realization }
 }
 
-/** The cycles a plan of `weeks` weeks is split into: as few as fit, near-equal, the longer ones last. */
-export function atrCycles(weeks: number): AtrCycle[] {
+/** The cycle length the guide suggests aiming for when a plan needs more than one. */
+export const ATR_USUAL_CYCLE_WEEKS = 8
+
+/**
+ * The longest cycle to suggest for a plan of `weeks` weeks. A plan that fits
+ * in one cycle is one cycle. A longer one is split into cycles as near eight
+ * weeks as its length allows: long enough for each block to do its work,
+ * short enough to test and re-set the targets every couple of months.
+ */
+export function atrRecommendedCycleWeeks(weeks: number): number {
   const n = Math.max(ATR_MIN_WEEKS, Math.min(ATR_MAX_WEEKS, Math.round(weeks)))
-  const count = Math.ceil(n / ATR_MAX_CYCLE_WEEKS)
+  if (n <= ATR_MAX_CYCLE_WEEKS) return n
+  return Math.ceil(n / Math.round(n / ATR_USUAL_CYCLE_WEEKS))
+}
+
+/**
+ * The cycles a plan of `weeks` weeks is split into: as few as fit within
+ * `cycleWeeks` each, near-equal, the longer ones last. No cycle is shorter
+ * than the three weeks its blocks need, so a plan that does not divide may
+ * run a cycle a week or two over.
+ */
+export function atrCycles(weeks: number, cycleWeeks: number = ATR_MAX_CYCLE_WEEKS): AtrCycle[] {
+  const n = Math.max(ATR_MIN_WEEKS, Math.min(ATR_MAX_WEEKS, Math.round(weeks)))
+  const longest = Math.max(ATR_MIN_WEEKS, Math.min(ATR_MAX_CYCLE_WEEKS, Math.round(cycleWeeks) || ATR_MAX_CYCLE_WEEKS))
+  const count = Math.max(1, Math.min(Math.ceil(n / longest), Math.floor(n / ATR_MIN_WEEKS)))
   const base = Math.floor(n / count)
   const extra = n - base * count
   return Array.from({ length: count }, (_, i) => atrCycle(base + (i >= count - extra ? 1 : 0)))
 }
 
+/**
+ * The test that ends each cycle but the last, in order; null where the cycle
+ * ends without one. Alternating is counted back from the final day: a 6K
+ * comes before a final 2K, 1K or race, and a 2K before a final 6K.
+ */
+export function atrMidTests(cycles: number, finalDay: FinalDay, midTest: MidTest = 'alternate'): ('2k test' | '6k test' | null)[] {
+  return Array.from({ length: Math.max(0, cycles - 1) }, (_, i) => {
+    if (midTest === 'none') return null
+    if (midTest !== 'alternate') return midTest
+    const back = cycles - 1 - i
+    const finalIs6k = finalDay === '6k test'
+    return (back % 2 === 1) !== finalIs6k ? '6k test' : '2k test'
+  })
+}
+
 /** The block of each week of the plan, in order. */
-export function atrBlocks(weeks: number): TrainingPhase[] {
-  return atrCycles(weeks).flatMap((c) => [
+export function atrBlocks(weeks: number, cycleWeeks?: number): TrainingPhase[] {
+  return atrCycles(weeks, cycleWeeks).flatMap((c) => [
     ...Array<TrainingPhase>(c.accumulation).fill('accumulation'),
     ...Array<TrainingPhase>(c.transmutation).fill('transmutation'),
     ...Array<TrainingPhase>(c.realization).fill('realization'),
@@ -639,16 +686,18 @@ function easeIntoTest(before: BuilderWeek, kind: TestKind, testDay: number, rest
 
 /**
  * A whole plan from the guide's answers. With `fit`, each week but a test
- * week is fitted to its block's target. Every cycle ends on a test: the
- * last on the chosen final day, and any earlier one on the other test
- * distance (a 6K before a 1K), on the Saturday of its last week.
+ * week is fitted to its block's target. The last cycle ends on the chosen
+ * final day. An earlier one ends on its test (see MidTest), on the Saturday
+ * of its last week, or on a taper week when there is none.
  */
 export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan {
   const weeks = Math.max(ATR_MIN_WEEKS, Math.min(ATR_MAX_WEEKS, Math.round(options.weeks)))
   const sessions = Math.max(ATR_MIN_SESSIONS, Math.min(ATR_MAX_SESSIONS, Math.round(options.sessionsPerWeek)))
   const restDay = Math.max(0, Math.min(6, Math.round(options.restDay)))
   const start = addDays(mondayOf(options.endDate), -(weeks - 1) * 7)
-  const blocks = atrBlocks(weeks)
+  const blocks = atrBlocks(weeks, options.cycleWeeks)
+  const midTests = atrMidTests(atrCycles(weeks, options.cycleWeeks).length, options.finalDay, options.midTest)
+  let cycle = 0
   // Working out a session's paces is slow and the same texts come round often.
   const seen = new Map<string, Record<TrainingZone, number> | null>()
   const zonesOf = (text: string) => {
@@ -665,11 +714,13 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
   blocks.forEach((block, w) => {
     weekOfBlock = w > 0 && blocks[w - 1] === block ? weekOfBlock + 1 : 0
     const cycleEnds = block === 'realization' && blocks[w + 1] !== 'realization'
-    if (cycleEnds) {
-      const last = w === blocks.length - 1
+    const last = w === blocks.length - 1
+    const mid = cycleEnds && !last ? midTests[cycle++] : null
+    // A cycle that ends without a test finishes on an ordinary taper week.
+    if (cycleEnds && (last || mid)) {
       const testDay = last ? daysBetween(addDays(start, w * 7), options.endDate) : 5
       const race = options.finalDay === 'Race' || options.finalDay === '1k race'
-      const test = last ? (race ? 'Race day' : options.finalDay) : options.finalDay === '6k test' ? '2k test' : '6k test'
+      const test = last ? (race ? 'Race day' : options.finalDay) : mid!
       const kind: TestKind = last ? (oneK ? '1k' : options.finalDay === '6k test' ? '6k' : '2k') : test === '6k test' ? '6k' : '2k'
       if (w > 0) easeIntoTest(out[w - 1], kind, testDay, restDay)
       out.push(testWeek(test, kind, testDay, sessions, restDay))

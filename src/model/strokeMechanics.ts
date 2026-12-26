@@ -1,5 +1,5 @@
 // ── What sets a split: rate, length, force, drag and ratio ──────────────────
-// A teaching model for the sliders below "How it works". Nothing here feeds the
+// A teaching model for the sliders inside "How it works". Nothing here feeds the
 // pacing model, which takes no account of how the watts are made.
 //
 // Two relations tie the stroke together. The first is work: work per stroke

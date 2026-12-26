@@ -95,7 +95,7 @@ export function StrokeTradeoffs({ p2kWatts, peakWatts, raceRate, onScience }: St
   const peak = peakWatts && peakWatts > p2k ? peakWatts : p2k * FALLBACK_PEAK_RATIO
   const rate = raceRate ?? DEFAULT_RACE_RATE
   return (
-    <details className="how-it-works stroke-tradeoffs">
+    <details className="glossary stroke-tradeoffs">
       <summary>Relationship between split, rate, length, force and drag</summary>
       {/* Keyed so a changed profile starts the sliders afresh. */}
       <Sliders key={`${p2k}|${peak}|${rate}`} p2k={p2k} peak={peak} rate={rate} onScience={onScience} />

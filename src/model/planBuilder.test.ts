@@ -4,6 +4,8 @@ import {
   atrBlocks,
   atrCycle,
   atrCycles,
+  atrMidTests,
+  atrRecommendedCycleWeeks,
   builderFromPlan,
   fitWeekToTarget,
   builderToText,
@@ -115,6 +117,47 @@ describe('generateAtrPlan', () => {
     expect(long.weeks[9].days[5]).toEqual(['6k test'])
     expect(long.weeks[19].days[5]).toEqual(['2k test'])
     expect(generateAtrPlan({ ...base, weeks: 20, finalDay: '6k test' }).weeks[9].days[5]).toEqual(['2k test'])
+  })
+
+  it('splits a plan into shorter cycles when asked, none under three weeks', () => {
+    expect(atrCycles(18, 6)).toHaveLength(3)
+    expect(atrCycles(18, 6).map((c) => c.accumulation + c.transmutation + c.realization)).toEqual([6, 6, 6])
+    expect(atrCycles(20, 6).map((c) => c.accumulation + c.transmutation + c.realization)).toEqual([5, 5, 5, 5])
+    // Four weeks cannot be two cycles of three.
+    expect(atrCycles(4, 3)).toHaveLength(1)
+    for (let n = 3; n <= ATR_MAX_WEEKS; n++) {
+      for (let c = 3; c <= 12; c++) expect(atrBlocks(n, c), `${n} weeks in ${c}s`).toHaveLength(n)
+    }
+  })
+
+  it('suggests one cycle up to twelve weeks, then cycles of about eight', () => {
+    expect([3, 10, 12].map(atrRecommendedCycleWeeks)).toEqual([3, 10, 12])
+    expect([13, 16, 18, 20, 24, 36].map(atrRecommendedCycleWeeks)).toEqual([7, 8, 9, 7, 8, 8])
+    const sizes = (n: number) =>
+      atrCycles(n, atrRecommendedCycleWeeks(n)).map((c) => c.accumulation + c.transmutation + c.realization)
+    expect(sizes(13)).toEqual([6, 7])
+    expect(sizes(20)).toEqual([6, 7, 7])
+    expect(sizes(36)).toEqual([7, 7, 7, 7, 8])
+  })
+
+  it('alternates the tests between cycles, counted back from the final day', () => {
+    expect(atrMidTests(4, '2k test')).toEqual(['6k test', '2k test', '6k test'])
+    expect(atrMidTests(3, '6k test')).toEqual(['6k test', '2k test'])
+    expect(atrMidTests(3, '1k race')).toEqual(['2k test', '6k test'])
+    expect(atrMidTests(3, '2k test', '2k test')).toEqual(['2k test', '2k test'])
+    expect(atrMidTests(1, '2k test')).toEqual([])
+    const plan = generateAtrPlan({ ...base, weeks: 18, cycleWeeks: 6 })
+    expect([5, 11, 17].map((w) => plan.weeks[w].days[5])).toEqual([['2k test'], ['6k test'], ['2k test']])
+  })
+
+  it('ends an earlier cycle on a taper week when no test is asked for', () => {
+    const plan = generateAtrPlan({ ...base, weeks: 18, cycleWeeks: 6, midTest: 'none' })
+    for (const w of [5, 11]) {
+      expect(plan.weeks[w].block).toBe('realization')
+      expect(plan.weeks[w].days.flat().some((s) => /test/i.test(s))).toBe(false)
+      expect(plan.weeks[w].days.flat().length).toBeGreaterThan(0)
+    }
+    expect(plan.weeks[17].days[5]).toEqual(['2k test'])
   })
 
   it('writes sessions that land in the zone they name, for fast and slow rowers of every tier', () => {

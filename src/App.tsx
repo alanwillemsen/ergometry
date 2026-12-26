@@ -23,6 +23,7 @@ import { useConcept2 } from './lib/concept2State'
 import { Concept2Link } from './components/Concept2Link'
 import { TrainingReview } from './components/TrainingReview'
 import { TrainingPlanView } from './components/TrainingPlanView'
+import type { TestResultUse } from './components/TestResultPrompt'
 import type { PlanSession } from './model/plan'
 import { usePlanSheet } from './lib/planSheetState'
 import { parseSheetUrl, readSheetHash, sheetWebUrl } from './lib/planSheet'
@@ -628,6 +629,25 @@ function App() {
     if (isFinite(s) && s > 0) setSixKInput(formatTime(s * 12))
   }
 
+  // The result of a test the plan set, entered on the Plan tab.
+  const applyTestResult = (meters: 2000 | 6000, seconds: number, use: TestResultUse) => {
+    const text = formatTime(seconds)
+    if (meters === 2000) {
+      // A profile built on a longer test goes back to the 2K itself.
+      if (usesTest) setTestMeters(2000)
+      onTwoKChange(text)
+    } else if (isCustom) {
+      onSixKChange(text)
+    } else if (use === 'fromTests') {
+      onTierChange('custom')
+      onSixKChange(text)
+    } else {
+      setTestMeters(6000)
+      setTestInput(text)
+      setTestSplitInput(formatSplit(seconds / 12))
+    }
+  }
+
   // Profile share
   const handleProfileShare = async () => {
     const url = buildShareUrl({
@@ -820,7 +840,7 @@ function App() {
             <strong>Row it</strong>: connect a Concept2 PM5 over Bluetooth to load the workout onto the erg and row to a full-screen target. The target changes colour as you go from on pace to too fast, and long steady rows warn you if your heart rate drifts up. Afterwards, upload the row to your Concept2 Logbook.
           </li>
           <li>
-            <strong>Plan</strong>: paste your coach's training plan from a spreadsheet to see it as a calendar, with your own target splits for every erg session.
+            <strong>Plan</strong>: follow your coach's Google Sheet, import a plan from a spreadsheet or build one here, and see it as a calendar with your own target splits for every erg session.
           </li>
           {SHOW_SQUAD && <li>
             <strong>Squad</strong>: for coaches. Enter your rowers' 2K times to get everyone's target splits for one workout on a single sheet.
@@ -829,6 +849,12 @@ function App() {
         <p className="hint">
           Targets are estimates from a critical-power model fitted to your profile. They are worked out from watts alone, and assume you row at the stroke rate and technique that suit you. Your data stays in this browser.
         </p>
+        <StrokeTradeoffs
+          p2kWatts={fit?.p2kWatts}
+          peakWatts={fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined}
+          raceRate={parseRaceRate(raceRateInput)}
+          onScience={() => navigate('nerd')}
+        />
         <Glossary />
         <p className="hint">
           <button
@@ -841,12 +867,6 @@ function App() {
           <span className="nerd-link-hint"> the model, the maths and the references.</span>
         </p>
       </details>
-      <StrokeTradeoffs
-        p2kWatts={fit?.p2kWatts}
-        peakWatts={fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined}
-        raceRate={parseRaceRate(raceRateInput)}
-        onScience={() => navigate('nerd')}
-      />
 
 
       <nav className="tab-bar" role="tablist">
@@ -1197,7 +1217,7 @@ function App() {
                   choice of rate, drive length and drag factor. It is used for two things. When a workout sets a
                   stroke rate, the work each stroke must do is compared with your 2K race stroke, and the interval is
                   marked as a heavy stroke above 120% of it. It is also where the rate slider in the relationship section
-                  (below "How it works") starts. Leave blank to use {DEFAULT_RACE_RATE}.
+                  (inside "How it works") starts. Leave blank to use {DEFAULT_RACE_RATE}.
                 </span>
               )}
             </label>
@@ -1263,6 +1283,13 @@ function App() {
             sheet={planSheet}
             library={planLibrary}
             targets={phaseTargets}
+            testProfile={{
+              fromTests: isCustom,
+              tierLabel: TIER_DEFS[isCustom ? estimateTier : (tier as NamedTier)].label,
+              twoKSeconds,
+              apply: applyTestResult,
+            }}
+            logbookConnected={concept2.status === 'connected'}
             onOpenSession={handleOpenPlanSession}
           />
         </section>

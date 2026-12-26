@@ -26,6 +26,14 @@ function utcOf(iso: string): number {
   return Date.UTC(y, m - 1, d)
 }
 
+/** True for a real day written as 2027-01-31. */
+export function isIsoDate(text: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!m) return false
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+  return d.getUTCFullYear() === Number(m[1]) && d.toISOString().slice(0, 10) === text
+}
+
 export function addDays(iso: string, n: number): string {
   return new Date(utcOf(iso) + n * DAY_MS).toISOString().slice(0, 10)
 }
@@ -63,6 +71,11 @@ export interface PlanSession {
   text: string
   /** The workout it describes, or null when it is not workout shorthand. */
   workout: Workout | null
+  /** What the coach wrote, when the rower has swapped this session for an easier one. */
+  swappedFrom?: string
+  /** On a swapped session: the day its hard session moved to, or came from. */
+  movedTo?: string
+  movedFrom?: string
 }
 
 export interface PlanDay {
@@ -238,6 +251,41 @@ export function readBlock(cell: string): TrainingPhase | null {
 const HEADER_RE = /^(?:date|day|block|phase|cycle|mesocycle|week|wk|session|workout|training|am|pm|notes?|erg)\b/i
 const IGNORED_CELL_RE = /^(?:[-–—.]|n\/a|(?:week|wk)\.?\s*#?\d+)$/i
 
+// The date a line opens with, when it is followed by more on the same line:
+// "2027-01-04 A 60' UT2", "Mon 4 Jan 2027 6k". The longest reading wins, so
+// the year is not taken for the start of the session.
+function leadingDate(line: string): { date: string; rest: string } | null {
+  const words = line.split(/\s+/)
+  for (let n = Math.min(4, words.length - 1); n >= 1; n--) {
+    const date = words.slice(0, n).join(' ')
+    if (!readRawDate(date)) continue
+    const rest = line.replace(new RegExp(`^\\s*(?:\\S+\\s+){${n}}`), '')
+    return { date, rest }
+  }
+  return null
+}
+
+// Rows typed by hand, with spaces where a spreadsheet would have columns.
+// Null when the text has real columns (tabs, or a date alone in the first
+// comma-separated cell). A session is itself written with spaces, so after
+// the date and an optional block the rest of the line is one session; two or
+// more spaces in a row separate a second one.
+function spacedRows(text: string): string[][] | null {
+  if (text.includes('\t')) return null
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '')
+  if (lines.some((l) => readRawDate(l.split(/[,;]/)[0]))) return null
+  if (!lines.some((l) => leadingDate(l))) return null
+  return lines.map((line) => {
+    const lead = leadingDate(line)
+    // A heading, or a session carrying on the day above.
+    if (!lead) return HEADER_RE.test(line) ? line.split(/\s+/) : ['', '', line]
+    const m = /^(\S+)(?:\s+(.*))?$/.exec(lead.rest)
+    const hasBlock = m !== null && /^[atr]$/i.test(m[1])
+    const sessions = (hasBlock ? m[2] ?? '' : lead.rest).split(/\s{2,}/).filter((c) => c !== '')
+    return [lead.date, hasBlock ? m[1] : '', ...sessions]
+  })
+}
+
 /**
  * Read a plan from pasted spreadsheet rows or an exported CSV.
  *
@@ -250,7 +298,7 @@ const IGNORED_CELL_RE = /^(?:[-–—.]|n\/a|(?:week|wk)\.?\s*#?\d+)$/i
  */
 export function parsePlanText(text: string, options: PlanParseOptions = {}): PlanParseResult {
   const errors: string[] = []
-  const rows = parseTable(text)
+  const rows = spacedRows(text) ?? parseTable(text)
   if (rows.length === 0) return { plan: { days: [] }, errors }
 
   let dateCol = 0
@@ -369,6 +417,47 @@ export function parsePlanText(text: string, options: PlanParseOptions = {}): Pla
 }
 
 // ── Weeks ───────────────────────────────────────────────────────────────────
+
+// ── Tests in the plan ───────────────────────────────────────────────────────
+
+/** A 2K or 6K test the plan sets: the two results a profile is built from. */
+export interface PlannedTest {
+  date: string
+  meters: 2000 | 6000
+}
+
+/** Every day the plan has an all-out 2K or 6K on its own, in date order. */
+export function plannedTests(plan: TrainingPlan): PlannedTest[] {
+  const out: PlannedTest[] = []
+  for (const day of plan.days) {
+    for (const { workout } of day.sessions) {
+      if (!workout || workout.intervals.length !== 1) continue
+      const piece = workout.intervals[0]
+      // Held to a zone or a typed pace, it is a training piece, not a test.
+      if (piece.band || piece.zoneCap || piece.cpPercent !== undefined || piece.effortPercent !== undefined) continue
+      if (piece.work.kind !== 'distance') continue
+      if (piece.work.meters === 2000 || piece.work.meters === 6000) out.push({ date: day.date, meters: piece.work.meters })
+    }
+  }
+  return out
+}
+
+export const testKey = (t: PlannedTest) => `${t.date}|${t.meters}`
+
+/**
+ * The test whose result the rower should be asked for: the latest one on or
+ * before today, within `withinDays`, that has not been answered already.
+ */
+export function testToRecord(
+  plan: TrainingPlan,
+  today: string,
+  answered: ReadonlySet<string>,
+  withinDays = 21,
+): PlannedTest | null {
+  const due = plannedTests(plan).filter((t) => t.date <= today && daysBetween(t.date, today) <= withinDays)
+  const latest = due[due.length - 1]
+  return latest && !answered.has(testKey(latest)) ? latest : null
+}
 
 export interface PlanWeek {
   monday: string

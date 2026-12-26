@@ -3,6 +3,8 @@ import {
   addDays,
   daysBetween,
   examplePlanText,
+  plannedTests,
+  testToRecord,
   mondayOf,
   parsePlanText,
   parseTable,
@@ -151,6 +153,19 @@ describe('parsePlanText', () => {
     ])
   })
 
+  it('reads rows typed with spaces instead of columns', () => {
+    const { plan, errors } = parsePlanText(
+      "Date Block Session\n2027-01-04 A 3 x 30' / 1' UT2 r18-20  Weights\n4 Jan 2027 Core\n2027-01-05 4 x 2k / 5' AT r24, steady",
+      opts,
+    )
+    expect(errors).toEqual([])
+    expect(plan.days.map((d) => [d.date, d.block, d.sessions.map((s) => s.text)])).toEqual([
+      ['2027-01-04', 'accumulation', ["3 x 30' / 1' UT2 r18-20", 'Weights', 'Core']],
+      ['2027-01-05', 'accumulation', ["4 x 2k / 5' AT r24, steady"]],
+    ])
+    expect(plan.days[0].sessions[0].workout).not.toBeNull()
+  })
+
   it('gives nothing for empty text', () => {
     expect(parsePlanText('  \n', opts)).toEqual({ plan: { days: [] }, errors: [] })
   })
@@ -212,5 +227,30 @@ describe('the 1K realization block', () => {
     }
     expect(readBlock('Realization')).toBe('realization')
     expect(readBlock('Accumulation (1K)')).toBeNull()
+  })
+})
+
+describe('tests in the plan', () => {
+  const { plan } = parsePlanText(
+    "2027-01-09\t6k test\n2027-01-12\t6k UT2 r20\n2027-01-16\t3 x 2k / 5' AT\n2027-02-06\t2k test\tWeights\n2027-02-13\tRace day",
+    opts,
+  )
+
+  it('finds the all-out 2Ks and 6Ks and nothing else', () => {
+    expect(plannedTests(plan)).toEqual([
+      { date: '2027-01-09', meters: 6000 },
+      { date: '2027-02-06', meters: 2000 },
+    ])
+  })
+
+  it('asks for the latest test that has been reached, for three weeks', () => {
+    const none = new Set<string>()
+    expect(testToRecord(plan, '2027-01-08', none)).toBeNull()
+    expect(testToRecord(plan, '2027-01-09', none)).toEqual({ date: '2027-01-09', meters: 6000 })
+    expect(testToRecord(plan, '2027-01-30', none)).toEqual({ date: '2027-01-09', meters: 6000 })
+    expect(testToRecord(plan, '2027-01-31', none)).toBeNull()
+    expect(testToRecord(plan, '2027-02-07', none)).toEqual({ date: '2027-02-06', meters: 2000 })
+    // Once the latest is answered, an older one is not brought back.
+    expect(testToRecord(plan, '2027-02-07', new Set(['2027-02-06|2000']))).toBeNull()
   })
 })

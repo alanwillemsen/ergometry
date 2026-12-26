@@ -1,17 +1,21 @@
 import { useMemo, useState } from 'react'
 import { TRAINING_ZONES, type FittedProfile, type TrainingZone } from '../model/pacing'
 import { PHASE_LABEL, TRAINING_PHASES, type PhaseTargets, type TrainingPhase } from '../model/review'
-import { addDays, hoursMinutes, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
+import { addDays, daysBetween, hoursMinutes, isIsoDate, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
 import { workoutFromShorthand } from '../model/shorthand'
 import {
   ATR_DEFAULT_SESSION_MINUTES,
   ATR_MAX_SESSION_MINUTES,
   ATR_MAX_SESSIONS,
   ATR_MIN_SESSION_MINUTES,
+  ATR_MAX_CYCLE_WEEKS,
   ATR_MAX_WEEKS,
   ATR_MIN_SESSIONS,
   ATR_MIN_WEEKS,
   atrCycles,
+  atrMidTests,
+  atrRecommendedCycleWeeks,
+  ATR_USUAL_CYCLE_WEEKS,
   builderToText,
   emptyWeek,
   generateAtrPlan,
@@ -21,8 +25,10 @@ import {
   type BuilderPlan,
   type BuilderWeek,
   type FinalDay,
+  type MidTest,
 } from '../model/planBuilder'
 import { SessionChip, ShareBar } from './TrainingPlanView'
+import { IsoDateInput } from './IsoDateInput'
 import { checkPlan, type PlanFlag } from '../model/planCheck'
 import { HIGH_MIN_SECONDS, MAX_HARD_PER_7_DAYS, THRESHOLD_MIN_SECONDS } from '../model/review'
 
@@ -102,12 +108,18 @@ function flagText(flag: PlanFlag, start: string): { title: string; body: string 
   }
 }
 
-function cycleText(weeks: number): string {
-  const cycles = atrCycles(weeks)
+const TEST_NAME = { '2k test': '2K', '6k test': '6K' } as const
+
+function cycleText(guide: AtrOptions): string {
+  const cycles = atrCycles(guide.weeks, guide.cycleWeeks)
   const one = (c: (typeof cycles)[number]) =>
     `${c.accumulation} accumulation, ${c.transmutation} transmutation, ${c.realization} realization`
-  if (cycles.length === 1) return `Weeks: ${one(cycles[0])}.`
-  return `${cycles.length} cycles, each ending on a test. Weeks: ${cycles.map(one).join('; then ')}.`
+  if (cycles.length === 1) return `One cycle. Weeks: ${one(cycles[0])}.`
+  const tests = atrMidTests(cycles.length, guide.finalDay, guide.midTest)
+  const ends = tests.every((t) => t === null)
+    ? 'The earlier ones end on a taper week with no test.'
+    : `The earlier ones end on a test: ${tests.map((t) => TEST_NAME[t!]).join(', then ')}.`
+  return `${cycles.length} cycles. ${ends} Weeks: ${cycles.map(one).join('; then ')}.`
 }
 
 export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel = 'Save plan', onDelete, onCancel, now }: PlanBuilderProps) {
@@ -115,21 +127,34 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const [opened] = useState(() => builderToText(initial))
   const dirty = builderToText(plan) !== opened
 
-  // The guide's answers. The final day starts as the Saturday nine weeks on.
-  const [guide, setGuide] = useState<AtrOptions>(() => ({
-    endDate: addDays(mondayOf(todayIso(now)), 9 * 7 + 5),
-    weeks: 10,
+  // The guide's answers. It starts as ten weeks: from the coming Monday
+  // (today, on a Monday) to the Saturday of the tenth week. The longest cycle is the guide's own suggestion
+  // for the dates until the coach types one.
+  const firstMonday = () => {
+    const today = todayIso(now)
+    return mondayOf(today) === today ? today : addDays(mondayOf(today), 7)
+  }
+  const [startDate, setStartDate] = useState(firstMonday)
+  const [answers, setAnswers] = useState<Omit<AtrOptions, 'weeks'>>(() => ({
+    endDate: addDays(firstMonday(), 9 * 7 + 5),
     sessionsPerWeek: 6,
     restDay: 6,
     finalDay: '2k test',
+    midTest: 'alternate',
     maxSessionMinutes: ATR_DEFAULT_SESSION_MINUTES,
   }))
+  const datesOk = isIsoDate(startDate) && isIsoDate(answers.endDate)
+  // Whole weeks, Monday to Sunday, from the week of the first day to the week of the last.
+  const weeks = datesOk ? daysBetween(mondayOf(startDate), mondayOf(answers.endDate)) / 7 + 1 : NaN
+  const weeksOk = weeks >= ATR_MIN_WEEKS && weeks <= ATR_MAX_WEEKS
+  const suggestedCycle = weeksOk ? atrRecommendedCycleWeeks(weeks) : ATR_USUAL_CYCLE_WEEKS
+  const guide: AtrOptions = { ...answers, weeks, cycleWeeks: answers.cycleWeeks ?? suggestedCycle }
   // A Rowing Canada stage, when the sessions a week were taken from one.
   const [stageId, setStageId] = useState('')
   const stage = RCA_STAGES.find((s) => s.id === stageId)
   const guideOk =
-    /^\d{4}-\d{2}-\d{2}$/.test(guide.endDate) &&
-    guide.weeks >= ATR_MIN_WEEKS && guide.weeks <= ATR_MAX_WEEKS &&
+    weeksOk &&
+    guide.cycleWeeks! >= ATR_MIN_WEEKS && guide.cycleWeeks! <= ATR_MAX_CYCLE_WEEKS &&
     guide.sessionsPerWeek >= ATR_MIN_SESSIONS && guide.sessionsPerWeek <= ATR_MAX_SESSIONS &&
     guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES
   const [copied, setCopied] = useState(false)
@@ -195,26 +220,41 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
       {saveError && <p className="error" role="alert">Not saved. {saveError}</p>}
 
       <details className="plan-guide" open={!hasSessions(initial) || undefined}>
-        <summary>ATR guide: lay out a plan from a race date</summary>
+        <summary>ATR guide: lay out a plan that builds to a test or race</summary>
         <p className="hint">
-          Block periodization builds to a test or race in three blocks: <strong>accumulation</strong> (volume),{' '}
-          <strong>transmutation</strong> (race fitness) and <strong>realization</strong> (taper). Answer these and the guide
-          sets out the blocks and fills each week. Then change anything you like below.
+          Block periodization builds to a test or a race in three blocks: <strong>accumulation</strong> (volume),{' '}
+          <strong>transmutation</strong> (race fitness) and <strong>realization</strong> (taper). One run through the
+          three is a cycle. A plan longer than the longest cycle you allow, such as a whole winter, is split into
+          several cycles, and each can end on a test so rowers can bring their profile up to date. Answer these and
+          the guide sets out the blocks and fills each week. Then change anything you like below.
         </p>
         <div className="plan-guide-fields">
           <label className="field">
-            <span>Test or race day</span>
-            <input type="date" value={guide.endDate} onChange={(e) => setGuide({ ...guide, endDate: e.target.value })} />
+            <span>First day</span>
+            <IsoDateInput label="first day" value={startDate} max={answers.endDate} onChange={setStartDate} />
           </label>
           <label className="field">
-            <span>Weeks to plan ({ATR_MIN_WEEKS} to {ATR_MAX_WEEKS})</span>
+            <span>Final test (or race) day</span>
+            <IsoDateInput label="final day" value={answers.endDate} min={startDate} onChange={(v) => setAnswers({ ...answers, endDate: v })} />
+          </label>
+          <label className="field">
+            <span>Longest cycle, weeks ({ATR_MIN_WEEKS} to {ATR_MAX_CYCLE_WEEKS})</span>
             <input
               type="number"
               min={ATR_MIN_WEEKS}
-              max={ATR_MAX_WEEKS}
-              value={isNaN(guide.weeks) ? '' : guide.weeks}
-              onChange={(e) => setGuide({ ...guide, weeks: number(e.target.value) })}
+              max={ATR_MAX_CYCLE_WEEKS}
+              value={isNaN(guide.cycleWeeks!) ? '' : guide.cycleWeeks}
+              onChange={(e) => setAnswers({ ...answers, cycleWeeks: number(e.target.value) })}
             />
+            {answers.cycleWeeks !== undefined && weeksOk && answers.cycleWeeks !== suggestedCycle && (
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setAnswers({ ...answers, cycleWeeks: undefined })}
+              >
+                Use the suggested {suggestedCycle}
+              </button>
+            )}
           </label>
           <label className="field">
             <span>Rowing Canada stage (optional)</span>
@@ -223,7 +263,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
               onChange={(e) => {
                 const next = RCA_STAGES.find((s) => s.id === e.target.value)
                 setStageId(next?.id ?? '')
-                if (next) setGuide({ ...guide, sessionsPerWeek: next.preset })
+                if (next) setAnswers({ ...answers, sessionsPerWeek: next.preset })
               }}
             >
               <option value="">Not set</option>
@@ -239,7 +279,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
               min={ATR_MIN_SESSIONS}
               max={ATR_MAX_SESSIONS}
               value={isNaN(guide.sessionsPerWeek) ? '' : guide.sessionsPerWeek}
-              onChange={(e) => setGuide({ ...guide, sessionsPerWeek: number(e.target.value) })}
+              onChange={(e) => setAnswers({ ...answers, sessionsPerWeek: number(e.target.value) })}
             />
           </label>
           <label className="field">
@@ -250,23 +290,36 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
               max={ATR_MAX_SESSION_MINUTES}
               step={5}
               value={isNaN(guide.maxSessionMinutes!) ? '' : guide.maxSessionMinutes}
-              onChange={(e) => setGuide({ ...guide, maxSessionMinutes: number(e.target.value) })}
+              onChange={(e) => setAnswers({ ...answers, maxSessionMinutes: number(e.target.value) })}
             />
           </label>
           <label className="field">
             <span>Rest day</span>
-            <select value={guide.restDay} onChange={(e) => setGuide({ ...guide, restDay: Number(e.target.value) })}>
+            <select value={guide.restDay} onChange={(e) => setAnswers({ ...answers, restDay: Number(e.target.value) })}>
               {WEEKDAYS.map((name, i) => <option key={i} value={i}>{name}</option>)}
             </select>
           </label>
           <label className="field">
             <span>On the final day</span>
-            <select value={guide.finalDay} onChange={(e) => setGuide({ ...guide, finalDay: e.target.value as FinalDay })}>
+            <select value={guide.finalDay} onChange={(e) => setAnswers({ ...answers, finalDay: e.target.value as FinalDay })}>
               <option value="2k test">2K test</option>
               <option value="6k test">6K test</option>
               <option value="1k test">1K test</option>
               <option value="Race">Race (2000 m)</option>
               <option value="1k race">Race (1000 m, masters)</option>
+            </select>
+          </label>
+          <label className="field">
+            <span>At the end of each earlier cycle</span>
+            <select
+              value={guide.midTest}
+              disabled={!guideOk || atrCycles(guide.weeks, guide.cycleWeeks).length === 1}
+              onChange={(e) => setAnswers({ ...answers, midTest: e.target.value as MidTest })}
+            >
+              <option value="alternate">A test, 2K and 6K in turn</option>
+              <option value="2k test">A 2K test</option>
+              <option value="6k test">A 6K test</option>
+              <option value="none">No test</option>
             </select>
           </label>
         </div>
@@ -281,10 +334,20 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
         )}
         {guideOk ? (
           <p className="plan-guide-layout">
-            {cycleText(guide.weeks)} Starts Monday {dayMonth(addDays(mondayOf(guide.endDate), -(guide.weeks - 1) * 7))}.
+            {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}
+            {answers.cycleWeeks === undefined && guide.weeks > ATR_MAX_CYCLE_WEEKS &&
+              ` The longest cycle is set to ${suggestedCycle} weeks, which gives cycles of about ${ATR_USUAL_CYCLE_WEEKS}; change it if you want them longer or shorter.`}
           </p>
         ) : (
-          <p className="error">Check the date, the number of weeks, the sessions a week and the longest session.</p>
+          <p className="error">
+            {!datesOk
+              ? 'Enter the first day and the final day as real dates, written year-month-day: 2027-01-31.'
+              : weeks < ATR_MIN_WEEKS
+                ? `The guide needs at least ${ATR_MIN_WEEKS} weeks, counting the week of the first day and the week of the final day. Move one of the dates.`
+                : weeks > ATR_MAX_WEEKS
+                  ? `That is ${weeks} weeks. The guide lays out ${ATR_MAX_WEEKS} at most: move the first day later, or plan the year in two parts.`
+                  : 'Check the longest cycle, the sessions a week and the longest session.'}
+          </p>
         )}
         <div className="seg-controls">
           <button type="button" className="select-btn" onClick={fill} disabled={!guideOk}>Fill the plan</button>
@@ -301,11 +364,11 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
 
       <label className="field plan-start">
         <span>First week starts (Monday)</span>
-        <input
-          type="date"
+        <IsoDateInput
+          label="first week"
           value={plan.start}
-          onChange={(e) => {
-            if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) setPlan({ ...plan, start: mondayOf(e.target.value) })
+          onChange={(v) => {
+            if (isIsoDate(v)) setPlan({ ...plan, start: mondayOf(v) })
           }}
         />
       </label>

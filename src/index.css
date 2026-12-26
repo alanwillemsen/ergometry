@@ -1002,16 +1002,19 @@ code {
   flex-wrap: wrap;
   align-items: center;
 }
+/* The everyday button. Same ink and outline as the view buttons, so it reads
+   as live; a disabled one fades instead. */
 .select-btn {
   background: none;
-  color: var(--text);
-  border: 1px solid var(--border);
+  color: var(--text-h);
+  border: 1px solid var(--accent-border);
   border-radius: 6px;
   padding: 8px 12px;
   cursor: pointer;
-  font-size: 0.875rem;
+  font: 500 0.875rem var(--sans);
 }
-.select-btn:hover { background: var(--accent-bg); color: var(--text-h); }
+.select-btn:hover:not(:disabled) { background: var(--accent-bg); }
+.select-btn:disabled { opacity: 0.4; cursor: default; }
 .copy-selected-btn {
   background: var(--accent);
   color: var(--accent-fg);
@@ -2016,8 +2019,7 @@ code {
 .test-predictions .zone-table tr th { padding-left: 8px; }
 
 /* Stroke trade-offs: sliders inside "How it works". */
-/* Its own box under How it works, sharing that box's look. */
-.stroke-tradeoffs { margin-top: 8px; }
+/* An expander inside How it works, sharing the glossary's look. */
 .stroke-body { display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
 .stroke-body p { margin: 0; }
 .stroke-rows { display: flex; flex-direction: column; gap: 2px; }
@@ -2054,6 +2056,8 @@ code {
 .glossary > summary { cursor: pointer; color: var(--text-h); font-weight: 500; }
 .glossary > summary:hover { color: var(--accent); }
 .glossary[open] > summary { margin-bottom: 8px; }
+/* Two expanders in a row share one rule between them. */
+.glossary + .glossary { margin-top: -8px; border-top: 0; }
 .glossary h3 { margin: 12px 0 4px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 500; color: var(--text); }
 .glossary section:first-of-type h3 { margin-top: 4px; }
 .glossary dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
@@ -2296,7 +2300,6 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
 .plan-head .review-term { font-size: 0.8125rem; }
 .plan-nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .plan-nav .icon-btn { font-size: 1.25rem; line-height: 1; min-width: 32px; min-height: 32px; }
-.plan-nav .select-btn:disabled { opacity: 0.4; cursor: default; }
 .plan-empty { margin: 0; font-size: 0.875rem; }
 
 .plan-sessions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; flex: 1; min-width: 0; }
@@ -2367,11 +2370,6 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-mark-text { font-weight: 400; color: var(--text); padding: 0; }
 
 .plan-source > summary, .plan-help > summary { cursor: pointer; font-size: 0.875rem; color: var(--text-h); font-weight: 600; }
-.plan-source textarea {
-  width: 100%; box-sizing: border-box; margin: 6px 0; padding: 8px; resize: vertical; tab-size: 4;
-  border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg); color: var(--text-h);
-  font: 400 0.8125rem/1.4 var(--mono); white-space: pre; overflow-x: auto;
-}
 .plan-read { margin-top: 10px; font-size: 0.8125rem; }
 .plan-read p { margin: 0 0 4px; }
 .plan-read strong { color: var(--text-h); }
@@ -2383,7 +2381,7 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-help code { font-size: 0.8125rem; }
 
 @media (max-width: 600px) {
-  .plan-source textarea { font-size: 16px; }
+  .plan-import textarea { font-size: 16px; }
   .plan-cell { min-height: 3.6rem; padding: 3px 2px; }
   .plan-mark { padding: 0 2px; font-size: 0.75rem; }
   .plan-agenda-date { flex-basis: 3.1rem; }
@@ -2408,6 +2406,27 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
   background: var(--panel-bg); color: var(--text-h); font: 400 0.875rem var(--sans);
 }
 .plan-or { margin-top: 14px; }
+/* The ways to add a plan: one box each, so they read as alternatives. */
+.plan-ways { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+.plan-way { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.plan-way h4 { margin: 0; font-size: 0.875rem; color: var(--text-h); }
+.plan-way p { margin: 0; }
+.plan-way > .seg-controls, .plan-way > .plan-link { margin: auto 0 0; padding-top: 4px; }
+.plan-way .plan-link { flex-direction: column; }
+@media (max-width: 760px) {
+  .plan-ways { grid-template-columns: 1fr; }
+}
+.plan-import-file { margin-top: 10px; }
+.plan-import textarea {
+  width: 100%; box-sizing: border-box; margin: 6px 0; padding: 8px; resize: vertical; tab-size: 4;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg); color: var(--text-h);
+  font: 400 0.8125rem/1.4 var(--mono); white-space: pre; overflow-x: auto;
+}
+.plan-import-check { min-height: 1.5em; font-size: 0.875rem; }
+.plan-import-check p { margin: 0 0 4px; }
+.plan-import-ok strong { color: var(--text-h); }
+.plan-import-errors { margin: 0; padding-left: 1.25rem; color: var(--error); font-size: 0.8125rem; }
+.view-primary-btn:disabled, .view-secondary-btn:disabled { opacity: 0.4; cursor: default; }
 @media (max-width: 600px) {
   .plan-link { flex-direction: column; }
   .plan-link input { font-size: 16px; }
@@ -2419,7 +2438,7 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-guide { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-guide > summary { cursor: pointer; font-size: 0.875rem; color: var(--text-h); font-weight: 600; }
 .plan-guide-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; margin: 10px 0; }
-.plan-builder .field input[type='date'], .plan-builder .field input[type='number'], .plan-builder .field select, .plan-bweek-block {
+.plan-builder .field input[type='text'], .plan-builder .field input[type='number'], .plan-builder .field select, .plan-bweek-block {
   padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; box-sizing: border-box;
   background: var(--panel-bg); color: var(--text-h); font: 400 0.875rem var(--sans);
 }
@@ -2467,6 +2486,21 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 /* The plan on screen is not the one being followed yet. */
 .plan-stale { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-left: 3px solid var(--zone-at); background: var(--accent-bg); border-radius: 0 6px 6px 0; font-size: 0.875rem; }
 .plan-stale p { margin: 0; line-height: 1.45; color: var(--text-h); }
+/* A planned test has come round: enter the time, update the profile. */
+.plan-test-ask, .plan-test-done {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin-bottom: 12px;
+  border-left: 3px solid var(--accent); background: var(--accent-bg); border-radius: 0 6px 6px 0; font-size: 0.875rem;
+}
+.plan-test-ask p, .plan-test-done p { margin: 0; line-height: 1.45; }
+.plan-test-ask > p:first-child, .plan-test-done p { color: var(--text-h); }
+.plan-test-done { flex-direction: row; align-items: center; justify-content: space-between; }
+.plan-test-time { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-test-time > span:first-child { font-weight: 600; color: var(--text-h); }
+.plan-test-time input {
+  width: 9ch; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-bg); color: var(--text-h); font: 400 1rem var(--mono);
+}
+.plan-test-split { font-family: var(--mono); color: var(--text); }
 
 /* Month or week: one calendar at a time. */
 .plan-viewpick { display: inline-flex; align-self: flex-start; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
@@ -2476,3 +2510,21 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-viewpick-btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
 .plan-day { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-day h4 { margin: 0; font-size: 0.875rem; color: var(--text-h); }
+.plan-guide-fields .link-button { align-self: flex-start; font-size: 0.8125rem; }
+/* A date typed as 2027-01-31, with the browser's picker behind a button. */
+.iso-date { position: relative; display: flex; align-items: center; gap: 4px; }
+.iso-date input[type='text'] { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.iso-date input[aria-invalid] { border-color: var(--error); }
+.iso-date .icon-btn { flex: none; padding: 7px; border: 1px solid var(--border); border-radius: 6px; }
+.plan-builder .field .iso-date-picker, .iso-date-picker {
+  position: absolute; right: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none;
+}
+/* A rower's own swap of a hard session, and the link that makes one. */
+.plan-swap { margin: 2px 0 0 2px; font-size: 0.8125rem; color: var(--text); }
+.plan-swap .link-button { font-size: 0.8125rem; }
+.plan-swap-was { font-family: var(--mono); text-decoration: line-through; }
+/* The week's Logbook rows beside the plan. */
+.plan-rowed { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.plan-rowed p { margin: 0; }
+.plan-rowed-advice { font-size: 0.875rem; color: var(--text-h); line-height: 1.45; }
+.plan-rowed-advice.is-flag { padding: 8px 12px; border-left: 3px solid var(--zone-an); background: var(--accent-bg); border-radius: 0 6px 6px 0; }
