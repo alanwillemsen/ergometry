@@ -24,7 +24,7 @@ import { formatSplit } from '../lib/time'
 import { BlockName } from './BlockName'
 import { TestResultPrompt, type TestProfile } from './TestResultPrompt'
 import { useLoggedResults } from '../lib/loggedResultsState'
-import { groupSessions } from '../model/review'
+import { CORE_PHASES, groupSessions } from '../model/review'
 import {
   applySwaps,
   isHardSession,
@@ -590,8 +590,12 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
               ))}
               {gridDays.map((date) => {
                 const d = days.get(date)
+                // A day the plan has no row for, such as a rest day, takes its week's block.
+                const block = d?.block ?? (d ? null : planWeek(days, mondayOf(date)).block)
+                const letter = block ? PHASE_LABEL[block][0] : null
                 const cls = [
                   'plan-cell',
+                  letter && `plan-cell-${letter.toLowerCase()}`,
                   date === today && 'is-today',
                   date === selected && date !== today && 'is-selected',
                   date.slice(0, 7) !== monthStart.slice(0, 7) && 'is-outside',
@@ -608,10 +612,13 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                       const only = d?.sessions.length === 1 ? d.sessions[0] : null
                       if (only?.workout) onOpenSession(only)
                     }}
-                    aria-label={`${dayLong(date)}${what ? `: ${what}` : ', nothing planned'}`}
+                    aria-label={`${dayLong(date)}${block ? `, ${PHASE_LABEL[block]}` : ''}${what ? `: ${what}` : ', nothing planned'}`}
                     aria-pressed={date === selected}
                   >
-                    <span className="plan-cell-num">{localDate(date).getDate()}</span>
+                    <span className="plan-cell-num">
+                      {localDate(date).getDate()}
+                      {letter && <span className="plan-cell-block" aria-hidden="true">{letter}</span>}
+                    </span>
                     {d?.sessions.map((s, i) => {
                       const c = s.workout ? loads.get(s.text)?.category : undefined
                       const tone = !s.workout ? 'text' : !c ? 'plain' : c === 'Test' ? 'test' : c.toLowerCase()
@@ -625,6 +632,15 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                 )
               })}
             </div>
+            {gridDays.some((date) => days.get(date)?.block) && (
+              <p className="plan-block-key">
+                {CORE_PHASES.map((phase) => (
+                  <span key={phase} className={`plan-block-key-item plan-cell-${PHASE_LABEL[phase][0].toLowerCase()}`}>
+                    <span className="plan-cell-block" aria-hidden="true">{PHASE_LABEL[phase][0]}</span> {PHASE_LABEL[phase]}
+                  </span>
+                ))}
+              </p>
+            )}
             {selected !== today && selected.slice(0, 7) === monthStart.slice(0, 7) && (
               <div className="plan-day" aria-live="polite">
                 <h4>{dayLong(selected)}</h4>

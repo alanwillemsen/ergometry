@@ -2528,3 +2528,13 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-rowed p { margin: 0; }
 .plan-rowed-advice { font-size: 0.875rem; color: var(--text-h); line-height: 1.45; }
 .plan-rowed-advice.is-flag { padding: 8px 12px; border-left: 3px solid var(--zone-an); background: var(--accent-bg); border-radius: 0 6px 6px 0; }
+/* Month view: each day carries its block as a coloured top edge and a letter.
+   The hues keep clear of the zone colours used for the sessions inside. */
+.plan-cell-a { --block: #2fa39a; }
+.plan-cell-t { --block: #9b7fe0; }
+.plan-cell-r { --block: #8fbf4d; }
+.plan-cell[class*='plan-cell-'] { border-top: 3px solid var(--block); padding-top: 2px; }
+.plan-cell-num { display: flex; justify-content: space-between; align-items: baseline; }
+.plan-cell-block { font-weight: 700; font-size: 0.6875rem; color: var(--block); }
+.plan-block-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; font-size: 0.8125rem; color: var(--text); }
+.plan-block-key-item { display: inline-flex; align-items: baseline; gap: 5px; }
