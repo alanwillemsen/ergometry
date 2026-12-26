@@ -87,12 +87,16 @@ describe('TrainingPlanView', () => {
     const text = "2027-01-09\t4 x 2k / 5' AT r24\n2027-01-11\t4 x 2k / 5' AT r24\tWeights\n2027-01-12\t60' UT2 r18-20"
     const { unmount } = view(text, undefined, onChange)
     // Only today's hard session and later ones can be swapped; the easy row cannot.
-    const swap = screen.getAllByRole('button', { name: /Swap for an easy row/ })
+    const swap = screen.getAllByRole('button', { name: /Swap this session/ })
     expect(swap).toHaveLength(1)
     fireEvent.click(swap[0])
+    // The dialog explains when to use it and says where the session will go.
+    expect(screen.getByRole('dialog')).toHaveTextContent('it trades places with the easy row on Tuesday')
+    fireEvent.click(screen.getByRole('button', { name: 'Swap the two days' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     // It trades places with tomorrow's easy row.
     expect(screen.getByText(/Your swap for/)).toHaveTextContent("Your swap for 4 x 2k / 5' AT r24, which has moved to Tuesday")
-    expect(screen.queryByRole('button', { name: /Swap for an easy row/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Swap this session/ })).not.toBeInTheDocument()
     // The coach's plan itself is untouched, and the swap is still there on the next visit.
     expect(onChange).not.toHaveBeenCalled()
     unmount()
@@ -102,7 +106,7 @@ describe('TrainingPlanView', () => {
     expect(screen.getByText(/Your swap for/)).toHaveTextContent('It is dropped, not moved to a later day.')
     fireEvent.click(screen.getByRole('button', { name: 'Put it back' }))
     expect(screen.queryByText(/Your swap for/)).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Swap for an easy row/ })).toHaveLength(1)
+    expect(screen.getAllByRole('button', { name: /Swap this session/ })).toHaveLength(1)
   })
 
   it('checks an import before it is used and reads rows typed with spaces', () => {

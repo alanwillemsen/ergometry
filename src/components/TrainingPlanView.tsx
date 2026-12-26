@@ -28,6 +28,8 @@ import { CORE_PHASES, groupSessions } from '../model/review'
 import {
   applySwaps,
   isHardSession,
+  easySwapText,
+  moveTarget,
   swapKey,
   swapOut,
   weekProgress,
@@ -193,14 +195,7 @@ function SessionItem({
       )}
       {onSwap && (
         <p className="plan-swap">
-          <button
-            type="button"
-            className="link-button"
-            title="For days you are ill, run down or badly short of sleep, or when your morning HRV has sat well below your own normal for several days. One low reading, or feeling a bit flat, is normal before a hard session and usually passes in the warm-up."
-            onClick={onSwap}
-          >
-            Ill, run down or HRV low? Swap for an easy row
-          </button>
+<button type="button" className="link-button" onClick={onSwap}>HRV low or fatigued? Swap this session</button>
         </p>
       )}
     </li>
@@ -281,10 +276,20 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
     }
     const load = loadOf(s)
     if (date < today || !load || !isHardSession(load)) return {}
+    // Asked about first: the explanation and what will happen are in a dialog.
+    return { onSwap: () => setSwapAsk({ date, index, session: s }) }
+  }
+  const [swapAsk, setSwapAsk] = useState<{ date: string; index: number; session: PlanSession } | null>(null)
+  const confirmSwap = () => {
+    if (!swapAsk) return
     // Swaps for days gone by are dropped as new ones are made.
     const live = Object.entries(swaps).filter(([k]) => k.slice(0, 10) >= today)
-    return { onSwap: () => saveSwaps({ ...Object.fromEntries(live), ...swapOut(plan, date, index, loadOf) }) }
+    saveSwaps({ ...Object.fromEntries(live), ...swapOut(plan, swapAsk.date, swapAsk.index, loadOf) })
+    setSwapAsk(null)
   }
+  // Where the session would go, to say so before the rower agrees.
+  const swapTo = swapAsk ? moveTarget(plan, swapAsk.date, swapAsk.index, loadOf) : null
+  const swapToSession = swapTo ? days.get(swapTo.date)?.sessions[swapTo.index] : null
 
   const [selected, setSelected] = useState(today)
   const [view, setView] = useState<CalendarView>(savedView)
@@ -419,6 +424,43 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
         </div>
       )}
 
+      {swapAsk && (
+        <div className="leave-prompt-backdrop" onClick={() => setSwapAsk(null)}>
+          <div
+            className="leave-prompt plan-swap-ask"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="plan-swap-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="plan-swap-title">Swap this hard session?</h3>
+            <p className="plan-swap-what">{swapAsk.session.text}</p>
+            <p>
+              This is for days when you are sick, run down or badly short of sleep, or when your morning HRV has sat
+              well below your own normal for several days.
+            </p>
+            <p>
+              One low reading, or feeling flat beforehand, is normal before a hard session and usually passes in the
+              warm-up.
+            </p>
+            <p>
+              <strong>What happens:</strong>{' '}
+              {swapTo && swapToSession
+                ? `it trades places with the easy row on ${dayLong(swapTo.date)} (${swapToSession.text}), so the week keeps its work. That is the nearest day that leaves enough recovery around your other hard sessions.`
+                : `it becomes an easy row (${easySwapText(loadOf(swapAsk.session)?.workSeconds ?? 0)}) and the hard work is dropped. No day in the next three could take it without crowding your other hard sessions.`}
+            </p>
+            <p>Only your own plan changes, and you can put it back.</p>
+            <div className="leave-prompt-actions">
+              <button type="button" className="leave-prompt-save" onClick={confirmSwap}>
+                {swapTo ? 'Swap the two days' : 'Swap for an easy row'}
+              </button>
+              <button type="button" className="view-secondary-btn" autoFocus onClick={() => setSwapAsk(null)}>
+                Keep it as planned
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {dueTest && testProfile && (
         <TestResultPrompt
           key={testKey(dueTest)}
