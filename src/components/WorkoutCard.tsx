@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import type { Workout, WorkoutPrediction, WorkoutInterval } from '../model/workouts'
+import { workoutRestSeconds } from '../model/workouts'
 import { formatSplit, formatDuration } from '../lib/time'
 import { groupIntervals, type IntervalGroup } from '../model/cardGrouping'
 import { TRAINING_ZONES, intervalZones, zoneWorkSeconds, type FittedProfile, type TrainingZone } from '../model/pacing'
@@ -97,6 +98,7 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
           return TRAINING_ZONES.filter((z) => secs[z] >= 0.5).map((z) => ({ zone: z, seconds: secs[z] }))
         })()
       : []
+  const restSeconds = workoutRestSeconds(workout)
   const visible = lines.slice(0, MAX_REP_LINES)
   const overflow = lines.length - visible.length
   const hasMenu = !!(onShare || onMoveTop || onMoveBottom)
@@ -158,7 +160,9 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
             <span className="unit"> /500m</span>
           </div>
           <div className="card-meta">
-            {formatDuration(prediction.totalWorkSeconds)} work · {prediction.totalMeters.toFixed(0)}m
+            {formatDuration(prediction.totalWorkSeconds)} work
+            {restSeconds > 0 && <> · {formatDuration(prediction.totalWorkSeconds + restSeconds)} with rests</>} ·{' '}
+            {prediction.totalMeters.toFixed(0)}m
           </div>
           {zoneTimes.length > 0 && (
             <div className="card-zones">

@@ -117,6 +117,15 @@ export interface Workout {
   maxRedline?: number
 }
 
+/** Rest between the intervals, in seconds. The rest after the last interval
+ *  is not part of the session and is left out. */
+export function workoutRestSeconds(workout: Workout): number {
+  return workout.intervals.reduce(
+    (sum, iv, i) => sum + (iv.rest.kind === 'duration' && i < workout.intervals.length - 1 ? iv.rest.seconds : 0),
+    0,
+  )
+}
+
 // Time spent in one Redline band over the whole session, split into work and
 // rest so the chart can show how much of the time was spent recovering.
 export interface RedlineZone {

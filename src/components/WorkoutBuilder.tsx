@@ -29,7 +29,7 @@ import {
 } from '../model/pacing'
 import { intervalLimits, pinFromPower, predictForFit, type IntervalLimit } from '../model/wprime'
 import type { Band, Workout, WorkoutInterval, WorkoutPrediction, ZoneCap } from '../model/workouts'
-import { intervalRate, parseRate } from '../model/workouts'
+import { intervalRate, parseRate, workoutRestSeconds } from '../model/workouts'
 import { HEAVY_STROKE_RATIO, strokeLoad } from '../model/strokeRate'
 import { STROKE_RANGE, bestCaseForce, limitsFromPeakPower } from '../model/strokeMechanics'
 import { RedlineChart } from './RedlineChart'
@@ -529,7 +529,11 @@ export function WorkoutBuilder({
             <span className="unit"> /500m</span>
           </div>
           <div className="card-meta">
-            {formatDuration(prediction.totalWorkSeconds)} work ·{' '}
+            {formatDuration(prediction.totalWorkSeconds)} work
+            {workoutRestSeconds(workout) > 0 && (
+              <> · {formatDuration(prediction.totalWorkSeconds + workoutRestSeconds(workout))} with rests</>
+            )}{' '}
+            ·{' '}
             {prediction.totalMeters.toFixed(0)}m
           </div>
           <RedlineChart workout={workout} prediction={prediction} fit={fit} />

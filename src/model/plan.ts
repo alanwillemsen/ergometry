@@ -3,7 +3,7 @@ import { workoutCategory, type WorkoutCategory } from './category'
 import { predictForFit } from './wprime'
 import { workoutFromShorthand } from './shorthand'
 import type { TrainingPhase } from './review'
-import type { Workout } from './workouts'
+import { workoutRestSeconds, type Workout } from './workouts'
 
 // A training plan is a table a coach keeps in a spreadsheet: one row per day,
 // with a date, optionally the training block, and one or more session cells.
@@ -496,10 +496,7 @@ export function sessionLoad(workout: Workout, fit: FittedProfile): SessionLoad |
   const p = predictForFit(workout, fit)
   if (!isFinite(p.avgSplitSeconds) || p.avgSplitSeconds <= 0) return null
   const zones = zoneWorkSeconds(workout.intervals, p.perIntervalSplitsSeconds, fit)
-  const restSeconds = workout.intervals.reduce(
-    (sum, iv, i) => sum + (iv.rest.kind === 'duration' && i < workout.intervals.length - 1 ? iv.rest.seconds : 0),
-    0,
-  )
+  const restSeconds = workoutRestSeconds(workout)
   return {
     zones,
     workSeconds: p.totalWorkSeconds,
