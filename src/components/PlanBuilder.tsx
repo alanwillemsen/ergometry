@@ -299,7 +299,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             />
           </label>
           <label className="field">
-            <span>Longest steady piece without a break, minutes ({ATR_MIN_PIECE_MINUTES} to {ATR_MAX_PIECE_MINUTES})</span>
+            <span>Longest steady piece in a session of an hour or more, minutes ({ATR_MIN_PIECE_MINUTES} to {ATR_MAX_PIECE_MINUTES})</span>
             <input
               type="number"
               min={ATR_MIN_PIECE_MINUTES}
@@ -352,9 +352,20 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
           In a session of an hour or more, steady rowing is written in pieces with a minute's break between them, to
           stand up and straighten the back. A shorter session is left in one piece.
           World Rowing's 2021 guidance on low back pain links erg sessions of more than 30 minutes without a break to a
-          higher risk of back pain. That is an association, not a tested limit: raise the number if you want longer
-          unbroken pieces.
+          higher risk of back pain.
         </p>
+        {guide.maxPieceMinutes! > ATR_DEFAULT_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
+          <ul className="review-flags">
+            <li>
+              <strong>Pieces of up to {guide.maxPieceMinutes} minutes without a break may raise the risk of low back pain</strong>
+              <span>
+                In surveys of rowers, erg pieces longer than {ATR_DEFAULT_PIECE_MINUTES} minutes without a break go with
+                more back pain, and studies of hour-long erg rows find the lower back flexing further as it tires. This
+                is an association, not a proven limit. The risk matters most for rowers who have had back pain before.
+              </span>
+            </li>
+          </ul>
+        )}
         {guideOk ? (
           <p className="plan-guide-layout">
             {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}
