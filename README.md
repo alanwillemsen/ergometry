@@ -96,7 +96,7 @@ VITE_CONCEPT2_CLIENT_ID=…
 VITE_CONCEPT2_CLIENT_SECRET=…
 ```
 
-The redirect URI is derived at runtime from `window.location.origin + /auth/concept2/callback`; register every origin you use (localhost, LAN IP, tunnel) in the Concept2 app's redirect-URI list. With the vars unset, the rest of the app works and the Logbook affordance shows an "unconfigured" hint. Append `?mockpm5=1` to drive a synthetic PM5 for local UI work without hardware; `mockspeed`, `mockpace`, `mockhr` and `mockdrift` adjust how it rows.
+The redirect URI is derived at runtime from `window.location.origin + /auth/concept2/callback`; register every origin you use (localhost, LAN IP, tunnel) in the Concept2 app's redirect-URI list. With the vars unset, the rest of the app works and the Logbook affordance shows an "unconfigured" hint. Append `?mockpm5=1` to drive a synthetic PM5 for local UI work without hardware; `mockspeed`, `mockpace`, `mockhr` and `mockdrift` adjust how it rows. `mockcsv=<url>` replays a Concept2 Logbook stroke export instead, and `mockpause=<seconds>` freezes it at that point on the workout clock.
 
 ## File map
 
@@ -138,6 +138,7 @@ src/
 │   ├── pm5.ts            PM5 Web Bluetooth: CSAFE control + telemetry stream
 │   ├── pm5State.ts       usePM5 hook
 │   ├── mockPM5.ts        synthetic PM5 for dev (?mockpm5=1)
+│   ├── pm5Clock.ts       whole-workout clock from PM5 notifications
 │   ├── concept2State.ts  useConcept2 hook (OAuth + upload)
 │   └── concept2/         Logbook OAuth client, tokens, upload payload, config
 ├── App.tsx

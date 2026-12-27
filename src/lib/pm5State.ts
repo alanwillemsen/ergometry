@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { connectPM5, sendWorkout, type PM5Connection } from './pm5'
-import { connectMockPM5, isMockConnection, type MockOptions } from './mockPM5'
+import { connectMockPM5, isMockConnection, parseConcept2Csv, type MockOptions } from './mockPM5'
 import type { Workout } from '../model/workouts'
 
 // Dev/test escape hatch: drive a synthetic PM5 connection that walks through
@@ -25,10 +25,29 @@ function mockNumber(name: string): number | undefined {
   return isFinite(n) ? n : undefined
 }
 
+// Text mock parameter from the search string or the hash, e.g. mockcsv=/row.csv.
+function mockString(name: string): string | undefined {
+  const search = new URLSearchParams(window.location.search ?? '').get(name)
+  const fromHash = (window.location.hash ?? '').match(new RegExp(`(?:^|[?&#])${name}=([^&#]+)`))
+  return search ?? (fromHash ? decodeURIComponent(fromHash[1]) : undefined) ?? undefined
+}
+
 // Mock simulation settings from the URL; see mockPM5.ts for what each does.
-function mockOptions(): Partial<MockOptions> {
+// mockcsv names a Concept2 stroke export to fetch and replay.
+async function mockOptions(): Promise<Partial<MockOptions>> {
   const speed = mockNumber('mockspeed')
+  const pauseAt = mockNumber('mockpause')
+  const csv = mockString('mockcsv')
+  let replay: MockOptions['replay']
+  if (csv) {
+    const res = await fetch(csv)
+    if (!res.ok) throw new Error(`Could not load ${csv} to replay (${res.status})`)
+    replay = parseConcept2Csv(await res.text())
+    if (replay.length === 0) throw new Error(`${csv} is not a Concept2 stroke export`)
+  }
   return {
+    ...(replay ? { replay } : {}),
+    ...(pauseAt !== undefined && pauseAt > 0 ? { pauseAtSeconds: pauseAt } : {}),
     ...(speed !== undefined && speed > 0 ? { speed: Math.min(speed, 600) } : {}),
     heartRate: mockNumber('mockhr') ?? 0,
     driftPctPerHour: mockNumber('mockdrift') ?? 0,
@@ -69,7 +88,7 @@ export function usePM5(): PM5State {
     setStatus('connecting')
     setError(null)
     try {
-      const c = mock ? connectMockPM5(mockOptions()) : await connectPM5()
+      const c = mock ? connectMockPM5(await mockOptions()) : await connectPM5()
       setConn(c)
       // Concept2 advertises devices as "PM5 <serial> <Row|Ski|Bike>". The
       // trailing erg-type tag is redundant in this app and causes the name to

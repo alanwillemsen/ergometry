@@ -1,4 +1,5 @@
 import type { Workout, WorkoutInterval, Rest } from '../model/workouts'
+import { advanceWorkoutClock, type WorkoutClock } from './pm5Clock'
 
 // ── BLE UUIDs (Concept2 PM5 BLE specification) ───────────────────────────────
 // The PM5 exposes two distinct 128-bit services in the CE06 family:
@@ -548,8 +549,8 @@ export interface PM5Connection {
   // ended-sticky, strokes/splits) so the next notification starts a fresh
   // workout from zero. Called by sendWorkout; the accumulator lives in the
   // long-lived connection closure, so without this the PM reporting
-  // rawElapsed=0 after reprogramming would be treated as an interval reset
-  // and bank the prior workout's total into elapsedEpochBase.
+  // rawElapsed=0 after reprogramming would carry the prior workout's totals
+  // into the new one.
   resetTelemetry(): void
 }
 
@@ -641,15 +642,15 @@ export async function connectPM5(): Promise<PM5Connection> {
   const computeIntervalIndex = (): number =>
     Math.max(0, workStartsCount - 1, lastSeenSplitNumber)
 
-  // In variable-interval workouts the PM5's General Status elapsed time /
-  // distance resets per interval. To report cumulative workout totals we
-  // accumulate each "epoch" of monotonically-increasing values; whenever the
-  // new raw value drops below the previous one (a reset), we bank the previous
-  // peak and start the next epoch. Works for both cases: if the PM doesn't
-  // reset, the last-observed values just keep climbing and nothing is banked.
-  let elapsedEpochBase = 0
+  // In variable-interval workouts the PM5's General Status distance resets
+  // per interval. To report the cumulative workout total we accumulate each
+  // "epoch" of monotonically-increasing values; whenever the new raw value
+  // drops below the previous one (a reset), we bank the previous peak and
+  // start the next epoch. Works for both cases: if the PM doesn't reset, the
+  // last-observed value just keeps climbing and nothing is banked.
+  // Elapsed time is not summed this way: see pm5Clock.ts.
+  let clock: WorkoutClock | null = null
   let metersEpochBase  = 0
-  let lastRawElapsed   = 0
   let lastRawMeters    = 0
   let endedSticky      = false
   let strokes: PM5StrokeRecord[] = []
@@ -714,11 +715,10 @@ export async function connectPM5(): Promise<PM5Connection> {
           if (drag > 0) { dragSum += drag; dragCount += 1 }
         }
 
-        // 1-second / 1-meter threshold avoids counting rounding jitter as a
-        // reset while still catching interval-boundary drops to ~0.
-        if (lastRawElapsed - rawElapsed > 1) elapsedEpochBase += lastRawElapsed
+        clock = advanceWorkoutClock(clock, rawElapsed, workoutState, performance.now())
+        // 1-meter threshold avoids counting rounding jitter as a reset while
+        // still catching interval-boundary drops to ~0.
         if (lastRawMeters  - rawMeters  > 1) metersEpochBase  += lastRawMeters
-        lastRawElapsed = rawElapsed
         lastRawMeters  = rawMeters
 
         if (prevWorkoutState !== null) {
@@ -733,7 +733,7 @@ export async function connectPM5(): Promise<PM5Connection> {
         if (END_STATES.has(workoutState)) endedSticky = true
 
         telemetry = {
-          elapsedSeconds: elapsedEpochBase + rawElapsed,
+          elapsedSeconds: clock.seconds,
           elapsedMeters:  metersEpochBase  + rawMeters,
           intervalIndex: computeIntervalIndex(),
           workoutState,
@@ -903,9 +903,8 @@ export async function connectPM5(): Promise<PM5Connection> {
   await new Promise(r => setTimeout(r, 250))
 
   const resetTelemetry = () => {
-    elapsedEpochBase = 0
+    clock            = null
     metersEpochBase  = 0
-    lastRawElapsed   = 0
     lastRawMeters    = 0
     prevWorkoutState = null
     workStartsCount  = 0

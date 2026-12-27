@@ -14,6 +14,11 @@
 //   mockhr=140     settled heart rate in bpm; omitted or 0 = no strap
 //   mockdrift=8    percent the heart rate rises per hour after minute 5
 //   mockpace=-9    seconds per 500 m off the target split (negative = faster)
+//   mockcsv=/x.csv replay a Concept2 Logbook stroke export: its pace, stroke
+//                  rate and heart rate replace the synthetic ones, one CSV
+//                  piece per interval (extra intervals fall back to synthetic)
+//   mockpause=3900 freeze the simulation at this many seconds on the whole-
+//                  workout clock (rests included), to look at one moment
 
 import type { Workout } from '../model/workouts'
 import { intervalRate } from '../model/workouts'
@@ -52,6 +57,10 @@ export interface MockOptions {
   driftPctPerHour: number
   /** Seconds per 500 m added to the target split; negative rows faster. */
   paceOffsetSeconds: number
+  /** Recorded pieces to row instead of the synthetic pace, one per interval. */
+  replay?: ReplayStroke[][]
+  /** Whole-workout seconds at which the simulation freezes. */
+  pauseAtSeconds?: number
 }
 
 export const DEFAULT_MOCK_OPTIONS: MockOptions = {
@@ -59,6 +68,62 @@ export const DEFAULT_MOCK_OPTIONS: MockOptions = {
   heartRate: 0,
   driftPctPerHour: 0,
   paceOffsetSeconds: 0,
+}
+
+// One stroke of a recorded row. Time and distance count from the start of
+// its piece, as in a Concept2 Logbook export.
+export interface ReplayStroke {
+  t: number
+  d: number
+  watts: number
+  spm: number
+  heartRate: number
+}
+
+// Split a Concept2 Logbook stroke export ("Time (seconds)", "Distance
+// (meters)", ..., "Stroke Rate", "Heart Rate") into its pieces. The export
+// has no piece column: a new piece is where the time starts again.
+export function parseConcept2Csv(text: string): ReplayStroke[][] {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim() !== '')
+  const header = (lines.shift() ?? '').split(',').map((h) => h.replace(/"/g, '').trim().toLowerCase())
+  const col = (name: string) => header.findIndex((h) => h.startsWith(name))
+  const [ti, di, wi, si, hi] = [col('time'), col('distance'), col('watts'), col('stroke rate'), col('heart rate')]
+  if (ti < 0 || di < 0) return []
+  const pieces: ReplayStroke[][] = []
+  let last = Infinity
+  for (const line of lines) {
+    const cells = line.split(',')
+    const num = (i: number) => {
+      const n = i >= 0 ? Number(cells[i]) : 0
+      return isFinite(n) ? n : 0
+    }
+    const t = num(ti)
+    if (t < last) pieces.push([])
+    last = t
+    pieces[pieces.length - 1].push({ t, d: num(di), watts: num(wi), spm: num(si), heartRate: num(hi) })
+  }
+  return pieces
+}
+
+// Metres rowed `t` seconds into a recorded piece, between its strokes.
+function replayMeters(piece: ReplayStroke[], t: number): number {
+  let prev: ReplayStroke = { t: 0, d: 0, watts: 0, spm: 0, heartRate: 0 }
+  for (const s of piece) {
+    if (s.t >= t) return s.t > prev.t ? prev.d + ((s.d - prev.d) * (t - prev.t)) / (s.t - prev.t) : s.d
+    prev = s
+  }
+  return prev.d
+}
+
+// Seconds a recorded piece took to cover `meters`; its whole length if it
+// never got that far.
+function replaySecondsFor(piece: ReplayStroke[], meters: number): number {
+  let prev: ReplayStroke = { t: 0, d: 0, watts: 0, spm: 0, heartRate: 0 }
+  for (const s of piece) {
+    if (s.d >= meters) return s.d > prev.d ? prev.t + ((s.t - prev.t) * (meters - prev.d)) / (s.d - prev.d) : s.t
+    prev = s
+  }
+  return prev.t
 }
 
 // Simulated heart rate during work. It climbs to the settled rate within a
@@ -132,6 +197,13 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
     let workSeconds = 0
     let workHeartRate = mockHeartRate(0, 0, true, opts)
     let lastStrokeAt = -10  // seconds; primes the first stroke quickly
+    // Replay: metres at the start of the current piece, strokes of it already
+    // emitted, and the latest replayed stroke rate and heart rate.
+    let pieceStartMeters = 0
+    let replayCursor = 0
+    let replaySpm = 0
+    let replayHr = 0
+    let paused = false
 
     // Advance the simulation by `dt` simulated seconds (at most 1).
     const step = (dt: number) => {
@@ -146,11 +218,14 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
       const splitSec =
         (splitFor && isFinite(splitFor) && splitFor > 0 ? splitFor : 120) + opts.paceOffsetSeconds
 
+      const piece = opts.replay?.[intervalIdx]
       const workDuration =
         iv?.work.kind === 'duration'
           ? iv.work.seconds
           : iv
-            ? (iv.work.meters * splitSec) / 500
+            ? piece
+              ? replaySecondsFor(piece, iv.work.meters)
+              : (iv.work.meters * splitSec) / 500
             : 0
       // As on the real monitor, the rest after the last interval is not programmed.
       const isLast = intervalIdx === workout.intervals.length - 1
@@ -161,7 +236,33 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
 
       // Only work phases advance distance. Rest is on the elapsed clock but
       // metres are flat.
-      if (phase === 'work' && iv) {
+      if (phase === 'work' && iv && piece) {
+        // Recorded piece: distance follows the recording, and each recorded
+        // stroke is emitted as its time comes round. Like the real monitor,
+        // stroke time and distance count from the start of the piece.
+        const at = Math.min(phaseElapsed, workDuration)
+        elapsedMetersTotal = pieceStartMeters + replayMeters(piece, at)
+        workSeconds += dt
+        while (replayCursor < piece.length && piece[replayCursor].t <= at) {
+          const s = piece[replayCursor++]
+          const prev = replayCursor >= 2 ? piece[replayCursor - 2] : null
+          const period = s.spm > 0 ? 60 / s.spm : s.t - (prev?.t ?? 0)
+          strokeCount += 1
+          replaySpm = s.spm
+          replayHr = s.heartRate
+          strokes.push({
+            elapsedSeconds: s.t,
+            distanceMeters: s.d,
+            intervalIndex: intervalIdx,
+            driveTimeSec: period * 0.45,
+            recoveryTimeSec: period * 0.55,
+            strokeDistanceMeters: s.d - (prev?.d ?? 0),
+            workPerStrokeJoules: s.watts * period,
+            strokeCount,
+            heartRate: s.heartRate,
+          })
+        }
+      } else if (phase === 'work' && iv) {
         const metersPerSec = 500 / splitSec
         elapsedMetersTotal += metersPerSec * dt
         workSeconds += dt
@@ -204,6 +305,8 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
             phase = 'work'
             phaseElapsed = 0
             intervalIdx += 1
+            pieceStartMeters = elapsedMetersTotal
+            replayCursor = 0
             if (intervalIdx >= workout.intervals.length) {
               endedSticky = true
               break
@@ -221,7 +324,11 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
             distanceMeters: elapsedMetersTotal,
             splitTimeSec: workDuration,
             splitDistanceMeters:
-              iv?.work.kind === 'distance' ? iv.work.meters : (500 * workDuration) / splitSec,
+              iv?.work.kind === 'distance'
+                ? iv.work.meters
+                : piece
+                  ? elapsedMetersTotal - pieceStartMeters
+                  : (500 * workDuration) / splitSec,
             splitRestTimeSec: restDuration,
             splitRestDistanceMeters: 0,
             avgStrokeRate: Math.round(strokeCount > 0 ? strokeCount * 60 / phaseElapsed : 22),
@@ -232,6 +339,8 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
             phaseElapsed = overshoot
           } else {
             intervalIdx += 1
+            pieceStartMeters = elapsedMetersTotal
+            replayCursor = 0
             phase = 'work'
             phaseElapsed = overshoot
             if (intervalIdx >= workout.intervals.length) {
@@ -241,6 +350,8 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
         } else {
           // rest → next work
           intervalIdx += 1
+          pieceStartMeters = elapsedMetersTotal
+          replayCursor = 0
           phase = 'work'
           phaseElapsed = overshoot
           if (intervalIdx >= workout.intervals.length) {
@@ -255,10 +366,13 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
       const wobble = 1.5 * Math.sin((phaseElapsed * 2 * Math.PI) / 12)
       const liveRange = liveIv ? intervalRate(liveIv) : null
       const liveCenter = liveRange ? (liveRange.min + liveRange.max) / 2 : 22
+      const livePiece = endedSticky ? undefined : opts.replay?.[intervalIdx]
       const liveSpm =
         endedSticky || phase === 'rest'
           ? 0
-          : Math.max(14, Math.min(50, Math.round(liveCenter + wobble)))
+          : livePiece
+            ? replaySpm
+            : Math.max(14, Math.min(50, Math.round(liveCenter + wobble)))
 
       const workoutState = endedSticky
         ? WS_WORKOUTEND
@@ -271,9 +385,19 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
       // Heart rate now: the work curve while rowing; in a rest it falls away
       // from where the work left it, towards the 15% dip the next interval
       // climbs back from.
-      if (phase === 'work') workHeartRate = mockHeartRate(workSeconds, phaseElapsed, intervalIdx === 0, opts)
+      if (phase === 'work') {
+        workHeartRate = livePiece ? replayHr : mockHeartRate(workSeconds, phaseElapsed, intervalIdx === 0, opts)
+      }
+      // A recording has no heart rate for the rests, so a replayed rest runs
+      // straight from the last stroke's rate to the next piece's first.
+      const nextHr = opts.replay?.[intervalIdx + 1]?.[0]?.heartRate
+      const restFrac = restDuration > 0 ? Math.min(1, phaseElapsed / restDuration) : 1
       const liveHr =
-        phase === 'rest' ? Math.round(workHeartRate * (1 - 0.15 * (1 - Math.exp(-phaseElapsed / 20)))) : workHeartRate
+        phase !== 'rest'
+          ? workHeartRate
+          : livePiece && nextHr
+            ? Math.round(workHeartRate + (nextHr - workHeartRate) * restFrac)
+            : Math.round(workHeartRate * (1 - 0.15 * (1 - Math.exp(-phaseElapsed / 20))))
       const lastSample = heartRates[heartRates.length - 1]
       if (!endedSticky && (!lastSample || elapsedTotal - lastSample.elapsedSeconds >= 1)) {
         heartRates.push({ elapsedSeconds: elapsedTotal, heartRate: liveHr })
@@ -300,11 +424,27 @@ export function connectMockPM5(options: Partial<MockOptions> = {}): MockPM5Conne
       const now = performance.now()
       let remaining = ((now - lastTickAt) / 1000) * opts.speed
       lastTickAt = now
-      if (endedSticky || remaining <= 0) return
-      while (remaining > 0 && !endedSticky) {
-        const dt = Math.min(1, remaining)
+      if (endedSticky || paused || remaining <= 0) return
+      const pauseAt = opts.pauseAtSeconds
+      while (remaining > 0 && !endedSticky && !paused) {
+        let dt = Math.min(1, remaining)
+        if (pauseAt !== undefined && elapsedTotal + dt >= pauseAt) {
+          dt = Math.max(0, pauseAt - elapsedTotal)
+          paused = true
+        }
         remaining -= dt
+        if (dt <= 0) continue
+        const before = telemetry
         step(dt)
+        // Report each change of interval or of work/rest as it happens, so a
+        // sped-up run still tells listeners when it happened.
+        if (
+          before &&
+          telemetry &&
+          (before.intervalIndex !== telemetry.intervalIndex || before.workoutState !== telemetry.workoutState)
+        ) {
+          emit()
+        }
       }
       emit()
     }
