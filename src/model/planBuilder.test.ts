@@ -6,6 +6,8 @@ import {
   atrCycles,
   atrMidTests,
   atrRecommendedCycleWeeks,
+  breakUpSteady,
+  steadyPieces,
   builderFromPlan,
   fitWeekToTarget,
   builderToText,
@@ -300,8 +302,8 @@ describe('fitting weeks to the block targets', () => {
     // TR comes down to its share, and the AN the week lacked is added.
     expect(after.weeks[5].days.flat()).toEqual([
       "2 x 20' / 5' UT1 r20-22",
-      "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 35' UT2 r18-20",
-      "20' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 45' UT2 r18-20",
+      "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 20' / 1' UT2 r18-20 + 15' UT2 r18-20",
+      "20' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 3 x 15' / 1' UT2 r18-20",
     ])
     // The test week is left as written.
     expect(after.weeks[9]).toEqual(before.weeks[9])
@@ -359,8 +361,78 @@ describe('fitting weeks to the block targets', () => {
     }
   })
 
+  it('keeps every guide plan within the limit, with the same work as before', () => {
+    const continuous = (text: string) => {
+      let run = 0
+      let longest = 0
+      for (const iv of parseShorthand(text) ?? []) {
+        run += iv.work.kind === 'duration' ? iv.work.seconds : 0
+        if (iv.band === 'UT2' || iv.band === 'UT1') longest = Math.max(longest, run)
+        if (iv.rest.kind !== 'none') run = 0
+      }
+      return longest / 60
+    }
+    const work = (plan: { weeks: { days: string[][] }[] }) =>
+      plan.weeks.flatMap((w) => w.days.flat()).reduce((sum, t) => sum + (zonesOf(t) ? minutes(t) : 0), 0)
+    for (const n of [3, 6, 9]) {
+      for (const limit of [20, 30, 45]) {
+        const plan = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: limit }, { targets: PHASE_TARGETS, zonesOf })
+        for (const text of plan.weeks.flatMap((w) => w.days.flat())) {
+          // Less than an hour in all is left whole.
+          if (!zonesOf(text) || minutes(text) < 60) continue
+          expect(continuous(text), `${n}/wk limit ${limit}: ${text}`).toBeLessThanOrEqual(limit)
+        }
+        const whole = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: 120 }, { targets: PHASE_TARGETS, zonesOf })
+        expect(work(plan)).toBeCloseTo(work(whole), 5)
+      }
+    }
+  })
+
   it('leaves a week alone when a session in it is not a workout', () => {
     const week = { block: 'transmutation' as const, days: [["4 x 2k / 5' AT r24-26"], ['Water'], ["40' UT2 r18-20"], [], [], [], []] }
     expect(fitWeekToTarget(week, PHASE_TARGETS.transmutation, zonesOf)).toBe(week)
+  })
+})
+
+describe('breaks in steady rowing', () => {
+  it('splits steady minutes into pieces no longer than the limit', () => {
+    expect(steadyPieces(30, 30)).toEqual([30])
+    expect(steadyPieces(40, 30)).toEqual([20, 20])
+    expect(steadyPieces(45, 30)).toEqual([15, 15, 15])
+    expect(steadyPieces(60, 30)).toEqual([30, 30])
+    expect(steadyPieces(70, 30)).toEqual([25, 25, 20])
+    expect(steadyPieces(90, 30)).toEqual([30, 30, 30])
+    expect(steadyPieces(90, 45)).toEqual([45, 45])
+    for (let m = 5; m <= 120; m += 5) {
+      const pieces = steadyPieces(m, 30)
+      expect(pieces.reduce((a, b) => a + b, 0)).toBe(m)
+      expect(Math.max(...pieces)).toBeLessThanOrEqual(30)
+    }
+  })
+
+  it('writes a long steady piece as shorter ones a minute apart', () => {
+    expect(breakUpSteady("60' UT2 r18-20")).toBe("2 x 30' / 1' UT2 r18-20")
+    expect(breakUpSteady("70' UT2 r18-20")).toBe("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 r18-20 + 15' UT1 r20-22")).toBe("2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22")
+    expect(breakUpSteady("90' UT2 r18-20", 45)).toBe("2 x 45' / 1' UT2 r18-20")
+  })
+
+  it('parts steady rowing from the next piece when the two would pass the limit', () => {
+    expect(breakUpSteady("30' UT2 r18-20 + 30' UT1 r20-22")).toBe("30' / 1' UT2 r18-20 + 30' UT1 r20-22")
+    expect(breakUpSteady("30' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")).toBe("30' / 1' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")
+    expect(breakUpSteady("10' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")).toBe("10' / 1' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")
+  })
+
+  it('leaves a session of less than an hour as written', () => {
+    for (const text of ["40' UT2 r18-20", "55' UT2 r18-20", "30' UT2 r18-20 + 15' UT1 r20-22", "45' UT2 r18-20 + 4 x 250m / 2' AN r36-38"]) {
+      expect(breakUpSteady(text)).toBe(text)
+    }
+    expect(breakUpSteady("60' UT2 r18-20")).toBe("2 x 30' / 1' UT2 r18-20")
+  })
+
+  it('leaves alone what is short enough, a test, and text that is not a workout', () => {
+    for (const text of ["30' UT2 r18-20", "3 x 30' / 1' UT2 r18-20", "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26", '6k test', 'Race day', 'Water']) {
+      expect(breakUpSteady(text)).toBe(text)
+    }
   })
 })

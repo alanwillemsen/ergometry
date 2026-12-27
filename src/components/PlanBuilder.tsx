@@ -4,7 +4,10 @@ import { PHASE_LABEL, TRAINING_PHASES, type PhaseTargets, type TrainingPhase } f
 import { addDays, daysBetween, hoursMinutes, isIsoDate, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
 import { workoutFromShorthand } from '../model/shorthand'
 import {
+  ATR_DEFAULT_PIECE_MINUTES,
   ATR_DEFAULT_SESSION_MINUTES,
+  ATR_MAX_PIECE_MINUTES,
+  ATR_MIN_PIECE_MINUTES,
   ATR_MAX_SESSION_MINUTES,
   ATR_MAX_SESSIONS,
   ATR_MIN_SESSION_MINUTES,
@@ -142,6 +145,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
     finalDay: '2k test',
     midTest: 'alternate',
     maxSessionMinutes: ATR_DEFAULT_SESSION_MINUTES,
+    maxPieceMinutes: ATR_DEFAULT_PIECE_MINUTES,
   }))
   const datesOk = isIsoDate(startDate) && isIsoDate(answers.endDate)
   // Whole weeks, Monday to Sunday, from the week of the first day to the week of the last.
@@ -156,7 +160,8 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
     weeksOk &&
     guide.cycleWeeks! >= ATR_MIN_WEEKS && guide.cycleWeeks! <= ATR_MAX_CYCLE_WEEKS &&
     guide.sessionsPerWeek >= ATR_MIN_SESSIONS && guide.sessionsPerWeek <= ATR_MAX_SESSIONS &&
-    guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES
+    guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES &&
+    guide.maxPieceMinutes! >= ATR_MIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -294,6 +299,17 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             />
           </label>
           <label className="field">
+            <span>Longest steady piece without a break, minutes ({ATR_MIN_PIECE_MINUTES} to {ATR_MAX_PIECE_MINUTES})</span>
+            <input
+              type="number"
+              min={ATR_MIN_PIECE_MINUTES}
+              max={ATR_MAX_PIECE_MINUTES}
+              step={5}
+              value={isNaN(guide.maxPieceMinutes!) ? '' : guide.maxPieceMinutes}
+              onChange={(e) => setAnswers({ ...answers, maxPieceMinutes: number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
             <span>Rest day</span>
             <select value={guide.restDay} onChange={(e) => setAnswers({ ...answers, restDay: Number(e.target.value) })}>
               {WEEKDAYS.map((name, i) => <option key={i} value={i}>{name}</option>)}
@@ -332,6 +348,13 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             cross-training are not planned here.
           </p>
         )}
+        <p className="hint">
+          In a session of an hour or more, steady rowing is written in pieces with a minute's break between them, to
+          stand up and straighten the back. A shorter session is left in one piece.
+          World Rowing's 2021 guidance on low back pain links erg sessions of more than 30 minutes without a break to a
+          higher risk of back pain. That is an association, not a tested limit: raise the number if you want longer
+          unbroken pieces.
+        </p>
         {guideOk ? (
           <p className="plan-guide-layout">
             {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}

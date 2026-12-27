@@ -1,6 +1,8 @@
 import { addDays, daysBetween, mondayOf, planDayMap, planWeek, type TrainingPlan } from './plan'
 import { TRAINING_ZONES, type TrainingZone } from './pacing'
 import { PHASE_LABEL, type PhaseTargets, type TrainingPhase } from './review'
+import { formatShorthand, parseShorthand } from './shorthand'
+import type { WorkoutInterval } from './workouts'
 
 // Building a plan in the app. The builder's plan is whole weeks, Monday to
 // Sunday, each with one block and a list of session texts for every day. It
@@ -112,6 +114,8 @@ export interface AtrOptions {
   midTest?: MidTest
   /** The most work time one session may be given when weeks are fitted to the targets. */
   maxSessionMinutes?: number
+  /** The longest the guide has a rower row without a break. Left out = ATR_DEFAULT_PIECE_MINUTES. */
+  maxPieceMinutes?: number
 }
 
 /** What the guide needs to fit each week to its block's target time in zone. */
@@ -124,6 +128,10 @@ export interface AtrFit {
 export const ATR_MIN_SESSION_MINUTES = 45
 export const ATR_MAX_SESSION_MINUTES = 120
 export const ATR_DEFAULT_SESSION_MINUTES = 90
+
+export const ATR_MIN_PIECE_MINUTES = 20
+export const ATR_MAX_PIECE_MINUTES = ATR_MAX_SESSION_MINUTES
+export const ATR_DEFAULT_PIECE_MINUTES = 30
 
 export const ATR_MIN_WEEKS = 3
 export const ATR_MAX_WEEKS = 36
@@ -625,6 +633,97 @@ export function fitWeekToTarget(
   return { block: week.block, days }
 }
 
+// ── Breaks in steady rowing ─────────────────────────────────────────────────
+// World Rowing's 2021 consensus on low back pain links ergometer sessions "of
+// more than 30 minutes without a break" to a higher risk of back pain: over a
+// long piece the lower back tires and flexes further at the catch. The figure
+// is an association from surveys of rowers, not a tested cut-off, and no
+// guideline gives a length for the break. The guide follows the common
+// practice of a minute off the seat: no steady piece it writes is longer than
+// the limit, and steady rowing joined to a set is parted from it by a minute
+// where the two together would run past the limit. A session of less than an
+// hour's work in all is left as written: the advice is about long sessions,
+// and a single 40 or 45 minutes is not one.
+
+const PIECE_BREAK_SECONDS = 60
+/** A session with less work than this is not broken up. */
+export const ATR_UNBROKEN_SESSION_MINUTES = 60
+// A piece set by distance has no time until it is paced. 2:30 per 500 m is
+// slower than most rowers hold in AT, so a run is not counted short.
+const ASSUMED_SECONDS_PER_500M = 150
+
+/** Minutes of steady rowing as pieces no longer than the limit, the longer ones first. */
+export function steadyPieces(minutes: number, limit: number): number[] {
+  if (minutes <= limit) return [minutes]
+  const fewest = Math.ceil(minutes / limit)
+  // Equal pieces of a whole five minutes when that takes at most one piece more.
+  for (const n of [fewest, fewest + 1]) {
+    if (minutes % (5 * n) === 0 && minutes / n >= 15) return Array<number>(n).fill(minutes / n)
+  }
+  const step = minutes % 5 === 0 && limit >= 5 ? 5 : 1
+  const base = Math.floor(minutes / fewest / step) * step
+  const longer = Math.round((minutes - base * fewest) / step)
+  return Array.from({ length: fewest }, (_, i) => base + (i < longer ? step : 0))
+}
+
+/**
+ * A session with its steady rowing broken up: UT2 and UT1 pieces longer than
+ * the limit become shorter ones a minute apart, and a piece that runs straight
+ * into the next gets a minute's break when the two would pass the limit.
+ * A session of less than ATR_UNBROKEN_SESSION_MINUTES of work, text that is
+ * not a workout, and text that needs no change come back as they were.
+ */
+export function breakUpSteady(text: string, limitMinutes: number = ATR_DEFAULT_PIECE_MINUTES): string {
+  const parts = text.split('+').map((part) => ({ text: part.trim(), intervals: parseShorthand(part), changed: false }))
+  if (parts.some((p) => !p.intervals)) return text
+  const limit = limitMinutes * 60
+  const workSeconds = (iv: WorkoutInterval) =>
+    iv.work.kind === 'duration' ? iv.work.seconds : (iv.work.meters / 500) * ASSUMED_SECONDS_PER_500M
+  const total = parts.reduce((sum, p) => sum + p.intervals!.reduce((t, iv) => t + workSeconds(iv), 0), 0)
+  if (total < ATR_UNBROKEN_SESSION_MINUTES * 60) return text
+  const breakOf = (): WorkoutInterval['rest'] => ({ kind: 'duration', seconds: PIECE_BREAK_SECONDS })
+  const split = new Set<WorkoutInterval>()
+  for (const part of parts) {
+    part.intervals = part.intervals!.flatMap((iv) => {
+      const steady = iv.band === 'UT2' || iv.band === 'UT1'
+      if (!steady || iv.work.kind !== 'duration' || iv.work.seconds <= limit || iv.work.seconds % 60 !== 0) return [iv]
+      part.changed = true
+      const lengths = steadyPieces(iv.work.seconds / 60, limitMinutes)
+      return lengths.map((m, i) => {
+        const piece: WorkoutInterval = {
+          ...iv,
+          work: { kind: 'duration', seconds: m * 60 },
+          // The last piece keeps the rest the whole one was written with.
+          rest: i === lengths.length - 1 && iv.rest.kind !== 'none' ? iv.rest : breakOf(),
+        }
+        split.add(piece)
+        return piece
+      })
+    })
+  }
+  const all = parts.flatMap((part) => part.intervals!.map((iv) => ({ part, iv })))
+  let run = 0
+  all.forEach(({ iv }, i) => {
+    const seconds = workSeconds(iv)
+    const before = all[i - 1]
+    if (before && before.iv.rest.kind === 'none' && run + seconds > limit) {
+      before.iv.rest = breakOf()
+      before.part.changed = true
+      run = 0
+    }
+    run = iv.rest.kind === 'none' ? run + seconds : 0
+  })
+  // A shorter last piece that ends the session is written without a break after it.
+  const last = all[all.length - 1]
+  const prior = all[all.length - 2]
+  if (last && prior && split.has(last.iv) && split.has(prior.iv) && prior.iv.work.kind === 'duration' && last.iv.work.kind === 'duration' && prior.iv.work.seconds !== last.iv.work.seconds) {
+    last.iv.rest = { kind: 'none' }
+  }
+  if (!parts.some((p) => p.changed)) return text
+  const written = parts.map((p) => (p.changed ? formatShorthand({ intervals: p.intervals! }) : p.text))
+  return written.some((w) => w === null) ? text : written.join(' + ')
+}
+
 // The week of a test or race is laid out backwards from the day itself, and
 // around what the test already supplies. A 2K or a race is several minutes of
 // AN, so the week's harder session is TR. A 6K is over twenty minutes of TR,
@@ -686,7 +785,8 @@ function easeIntoTest(before: BuilderWeek, kind: TestKind, testDay: number, rest
 
 /**
  * A whole plan from the guide's answers. With `fit`, each week but a test
- * week is fitted to its block's target. The last cycle ends on the chosen
+ * week is fitted to its block's target. Steady rowing is written in pieces no
+ * longer than `maxPieceMinutes`, in sessions of an hour or more (see breakUpSteady). The last cycle ends on the chosen
  * final day. An earlier one ends on its test (see MidTest), on the Saturday
  * of its last week, or on a taper week when there is none.
  */
@@ -708,6 +808,10 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
   const cap = Math.max(
     ATR_MIN_SESSION_MINUTES,
     Math.min(ATR_MAX_SESSION_MINUTES, Math.round(options.maxSessionMinutes ?? ATR_DEFAULT_SESSION_MINUTES)),
+  )
+  const piece = Math.max(
+    ATR_MIN_PIECE_MINUTES,
+    Math.min(ATR_MAX_PIECE_MINUTES, Math.round(options.maxPieceMinutes ?? ATR_DEFAULT_PIECE_MINUTES)),
   )
   const out: BuilderWeek[] = []
   let weekOfBlock = 0
@@ -732,5 +836,7 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
     const week = atrWeek(phase, weekOfBlock, sessions, restDay)
     out.push(fit ? fitWeekToTarget(week, fit.targets[phase], zonesOf, cap) : week)
   })
-  return { start, weeks: out }
+  // Last of all, so the weeks are fitted as whole rows and then broken up.
+  const broken = out.map((week) => ({ ...week, days: week.days.map((day) => day.map((text) => breakUpSteady(text, piece))) }))
+  return { start, weeks: broken }
 }
