@@ -9,6 +9,7 @@ import {
   type ZoneConfig,
 } from './model/pacing'
 import { ZoneSettings } from './components/ZoneSettings'
+import { loadTheme, saveTheme, type Theme } from './lib/theme'
 import { TIER_DEFS, type Tier } from './model/tiers'
 import { parseTime, formatTime, formatSplit } from './lib/time'
 import { TierInsight } from './components/TierInsight'
@@ -390,6 +391,7 @@ function App() {
     return () => window.removeEventListener('popstate', handlePop)
   }, [])
   const [profileShareStatus, setProfileShareStatus] = useState<'' | 'copied' | 'error'>('')
+  const [theme, setTheme] = useState<Theme>(loadTheme)
   const [helpOpen, setHelpOpen] = useState(() => isFirstTimeLike(loadState()))
 
   // Shared workouts land via `#wkt.v1.…` hash. Strip the hash first (so the
@@ -1245,6 +1247,23 @@ function App() {
           <BlockTargets targets={blockTargets} onChange={setBlockTargets} />
 
           <Concept2Link concept2={concept2} />
+
+          <label className="field estimate-tier">
+            <span>Appearance</span>
+            <select
+              value={theme}
+              onChange={(e) => {
+                const next = e.target.value as Theme
+                setTheme(next)
+                saveTheme(next)
+              }}
+            >
+              <option value="system">Match this device</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+            <span className="hint">Saved on this device only.</span>
+          </label>
 
           <button className="share-button" type="button" onClick={handleProfileShare}>
             {profileShareStatus === 'copied' ? 'link copied ✓' : profileShareStatus === 'error' ? 'copy failed' : 'Share profile'}

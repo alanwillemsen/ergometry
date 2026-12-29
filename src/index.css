@@ -28,8 +28,11 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/* Dark colours. They apply when the device asks for dark and the profile's
+   Appearance setting has not chosen light, or when that setting chooses dark
+   (data-theme on <html>, see lib/theme.ts). Keep the two lists the same. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme='light']) {
     --text: #999;
     --text-h: #f0f0f0;
     --bg: #111;
@@ -42,6 +45,20 @@
     --accent-border: rgba(255, 255, 255, 0.2);
   }
 }
+:root[data-theme='dark'] {
+  --text: #999;
+  --text-h: #f0f0f0;
+  --bg: #111;
+  --panel-bg: #1a1a1a;
+  --border: #2a2a2a;
+  --code-bg: #222;
+  --accent: #ddd;
+  --accent-fg: #111;
+  --accent-bg: rgba(255, 255, 255, 0.06);
+  --accent-border: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
+}
+:root[data-theme='light'] { color-scheme: light; }
 
 /* Type scale. Every font size below is in rem, so the whole interface scales
    from the root size. Nothing is smaller than 0.75rem (12px at the default),
