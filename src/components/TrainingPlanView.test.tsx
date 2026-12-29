@@ -109,6 +109,33 @@ describe('TrainingPlanView', () => {
     expect(screen.getAllByRole('button', { name: /Swap this session/ })).toHaveLength(1)
   })
 
+  it('lets the rower row a steady session a different way and put it back', () => {
+    const onChange = vi.fn()
+    const text = "2027-01-09\t60' UT2 r18-20\n2027-01-11\t3 x 30' / 1' UT2 r18-20\tWeights\n2027-01-12\t4 x 2k / 5' AT r24\n2027-01-13\t30' UT2 r18-20 + 15' UT1 r20-22"
+    const { unmount } = view(text, undefined, onChange)
+    // Only an all-UT2 session from today on has the link.
+    const link = screen.getAllByRole('button', { name: 'Row this a different way' })
+    expect(link).toHaveLength(1)
+    fireEvent.click(link[0])
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveTextContent('Rate steps')
+    expect(dialog).toHaveTextContent('Technical drills')
+    expect(dialog).toHaveTextContent('By distance')
+    expect(dialog).toHaveTextContent('1 min longer than planned')
+    fireEvent.click(screen.getByRole('button', { name: /Rate steps/ }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByText(/Your choice in place of/)).toHaveTextContent("Your choice in place of 3 x 30' / 1' UT2 r18-20.")
+    expect(screen.getAllByText("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2").length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Row this a different way' })).not.toBeInTheDocument()
+    // The coach's plan is untouched and the choice is still there on the next visit.
+    expect(onChange).not.toHaveBeenCalled()
+    unmount()
+    view(text, undefined, onChange)
+    fireEvent.click(screen.getByRole('button', { name: 'Put it back' }))
+    expect(screen.queryByText(/Your choice in place of/)).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Row this a different way' })).toHaveLength(1)
+  })
+
   it('checks an import before it is used and reads rows typed with spaces', () => {
     const onChange = vi.fn()
     view('', undefined, onChange)

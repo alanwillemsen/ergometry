@@ -76,6 +76,8 @@ export interface PlanSession {
   /** On a swapped session: the day its hard session moved to, or came from. */
   movedTo?: string
   movedFrom?: string
+  /** On a swapped session: the rower chose another way to row the same steady work. */
+  sameWork?: boolean
 }
 
 export interface PlanDay {

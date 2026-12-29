@@ -115,9 +115,61 @@ describe('formatShorthand', () => {
     expect(formatShorthand({ intervals: [{ ...base, cpPercent: 92 }] })).toBeNull()
     expect(formatShorthand({ intervals: [{ ...base, effortPercent: 80 }] })).toBeNull()
     expect(formatShorthand({ intervals: [{ ...base, lockedWbalPercent: 50 }] })).toBeNull()
-    expect(formatShorthand({ intervals: [{ ...base, notes: 'negative split' }] })).toBeNull()
+    expect(formatShorthand({ intervals: [{ ...base, notes: 'a [bracketed] note' }] })).toBeNull()
+    expect(formatShorthand({ intervals: [{ ...base, rest: mins(1), notes: 'one' }, { ...base, rest: mins(1), notes: 'two' }] })).toBeNull()
     expect(formatShorthand({ intervals: [base], maxRedline: 80 })).toBeNull()
     expect(formatShorthand({ intervals: [] })).toBeNull()
+  })
+})
+
+describe('sets in brackets and notes', () => {
+  it('repeats the sets in brackets, with the rest after each time through', () => {
+    const ivs = parseShorthand("3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2")!
+    expect(ivs).toHaveLength(9)
+    expect(ivs[0]).toEqual({ work: mins(5), rest: none, band: 'UT2', rate: { min: 18, max: 18 } })
+    expect(ivs[2]).toEqual({ work: mins(2), rest: mins(1), band: 'UT2', rate: { min: 22, max: 22 } })
+    expect(ivs[3]).toEqual(ivs[0])
+    expect(ivs[8]).toEqual(ivs[2])
+  })
+
+  it('gives the zone and rate after the brackets to pieces with none of their own', () => {
+    const ivs = parseShorthand("(10' + 2' r18 + 5' AT r24) UT2 r18-20")!
+    expect(ivs.map((iv) => iv.band)).toEqual(['UT2', 'UT2', 'AT'])
+    expect(ivs.map((iv) => iv.rate)).toEqual([{ min: 18, max: 20 }, { min: 18, max: 18 }, { min: 24, max: 24 }])
+  })
+
+  it('reads brackets inside brackets and beside other sets', () => {
+    const ivs = parseShorthand("2 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2 + 15' UT1 r20-22")!
+    expect(ivs).toHaveLength(15)
+    expect(ivs.reduce((sum, iv) => sum + (iv.work.kind === 'duration' ? iv.work.seconds : 0), 0)).toBe(65 * 60)
+    expect(ivs.filter((iv) => iv.rest.kind !== 'none')).toHaveLength(2)
+    expect(ivs[6]).toEqual({ work: mins(5), rest: mins(1), band: 'UT2', rate: { min: 18, max: 18 } })
+    expect(ivs[14].band).toBe('UT1')
+  })
+
+  it('reads a note in square brackets, whatever is written in it', () => {
+    expect(parseShorthand("2' UT2 r18 [legs only]")).toEqual([
+      { work: mins(2), rest: none, band: 'UT2', rate: { min: 18, max: 18 }, notes: 'legs only' },
+    ])
+    expect(parseShorthand("2' / 1' [eyes closed, 10 strokes at a time + (relax)] UT2")![0]).toEqual({
+      work: mins(2), rest: mins(1), band: 'UT2', notes: 'eyes closed, 10 strokes at a time + (relax)',
+    })
+    expect(parseShorthand("2 x 2' / 1' UT2 [feet out]")!.map((iv) => iv.notes)).toEqual(['feet out', 'feet out'])
+  })
+
+  it('writes a note back and reads it the same', () => {
+    for (const text of ["10' UT2 r18-20 + 2' UT2 r18 [legs only] + 8' / 1' UT2 r18-20", "2k [negative split]"]) {
+      expect(formatShorthand({ intervals: parseShorthand(text)! }), text).toBe(text)
+    }
+  })
+
+  it('is not a workout when the brackets do not make sense', () => {
+    for (const text of [
+      "3 x (5' r18 + 3' r20", "5' r18) UT2", "()", "3 x () UT2", "2' UT2 [legs only", "2' UT2 []", "2' UT2 [a] [b]",
+      "(5' + 3') [note] UT2", "(5' + 3' / 1') / 2' UT2", "(5' UT2 + 3') UT2 AT", "300 x (5' + 3') UT2",
+    ]) {
+      expect(parseShorthand(text), text).toBeNull()
+    }
   })
 })
 

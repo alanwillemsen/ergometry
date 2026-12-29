@@ -182,9 +182,10 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   // Coaching notes for the current interval, surfaced below the target as a
   // small italic line. The PM5 monitor itself shows live stroke rate, so we
   // don't duplicate it here.
-  const intervalNotes = workout.intervals[intervalIdx]?.notes ?? ''
+  const intervalNotes = (workout.intervals[intervalIdx]?.notes ?? '').trim()
 
   const isResting = isRestState(telemetry?.workoutState)
+  const showNotes = !isResting && intervalNotes !== ''
 
   // Phase-aware "what's coming next" line: during work, surface this
   // interval's rest duration so the rower can pace effort; during rest,
@@ -429,13 +430,16 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
                 {isResting ? 'REST' : formatSplit(targetSplit)}
               </div>
               {!isResting && <div className="rd-target-unit">/500m target</div>}
-              {!isResting && intervalNotes && (
-                <div className="rd-notes">{intervalNotes}</div>
-              )}
             </>
           )}
         </div>
-        {!isEnded && nextLine && (
+        {/* A note for the piece being rowed takes the place of the next split:
+            it is what the rower has to do now, and it needs the room. */}
+        {!isEnded && showNotes ? (
+          <div className={`rd-target-next rd-notes${intervalNotes.length > 48 ? ' is-longer' : intervalNotes.length > 24 ? ' is-long' : ''}`}>
+            {intervalNotes}
+          </div>
+        ) : !isEnded && nextLine && (
           <div className="rd-target-next">
             {nextLine.label} {nextLine.value}
           </div>

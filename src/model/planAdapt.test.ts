@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { applySwaps, easySwapText, isHardSession, moveTarget, swapKey, swapOut, weekProgress, weekVerdict } from './planAdapt'
+import { plainSteady, steadyOptions, applySwaps, easySwapText, isHardSession, moveTarget, swapKey, swapOut, weekProgress, weekVerdict } from './planAdapt'
+import { workoutFromShorthand, parseShorthand } from './shorthand'
 import { parsePlanText, planDayMap, planWeek, sessionLoad, type PlanSession } from './plan'
 import { fitProfile } from './pacing'
 import type { ReviewedSession, ZoneSeconds } from './review'
@@ -135,5 +136,61 @@ describe('a week of the plan against the Logbook', () => {
     expect(at(0.7)).toBe('under')
     expect(at(0.3)).toBe('well-under')
     expect(weekVerdict({ ...base, plannedSeconds: 0 })).toBeNull()
+  })
+})
+
+describe('another way to row a steady session', () => {
+  const paceText = (text: string) => {
+    const workout = workoutFromShorthand(text)
+    return workout ? sessionLoad(workout, fit) : null
+  }
+  const plainOf = (text: string) => plainSteady(parseShorthand(text)!, 130)
+
+  it('reads any all-UT2 session back to its plain pieces', () => {
+    expect(plainOf("60' UT2")).toBe("60' UT2 r18-20")
+    expect(plainOf("3 x 30' / 1' UT2 r18-20")).toBe("3 x 30' / 1' UT2 r18-20")
+    expect(plainOf("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2")).toBe("3 x 30' / 1' UT2 r18-20")
+    expect(plainOf("(10' + 2' r18 [legs only] + 8' / 1' + 10' + 2' r18 [feet out] + 13') UT2 r18-20")).toBe("20' / 1' UT2 r18-20 + 25' UT2 r18-20")
+    // 6 km at 2:10 is 26 minutes: the nearest five.
+    expect(plainOf("3 x 6k / 1' UT2 r18-20")).toBe("3 x 25' / 1' UT2 r18-20")
+  })
+
+  it('is not for a session with anything but UT2 in it, odd times, or a very short row', () => {
+    for (const text of ["30' UT2 + 15' UT1", "20' UT2 + 4 x 2k / 5' AT", "60'", "3 x 20:30 / 1' UT2", "3 x 20' / 90s UT2", "15' UT2", '2k test']) {
+      expect(plainOf(text), text).toBeNull()
+      expect(steadyOptions(text, [], paceText), text).toEqual([])
+    }
+    expect(steadyOptions('Weights', [], paceText)).toEqual([])
+  })
+
+  it('offers the ways the session is not written already, each the same UT2 work', () => {
+    const plain = "3 x 30' / 1' UT2 r18-20"
+    const options = steadyOptions(plain, [], paceText)
+    expect(options.map((o) => o.kind)).toEqual(['rate', 'drills', 'distance'])
+    expect(options[0].text).toBe("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2")
+    for (const o of options) {
+      expect(o.load.zones.UT2, o.text).toBe(o.load.workSeconds)
+      if (o.kind !== 'distance') expect(o.load.workSeconds).toBe(5400)
+      else expect(Math.abs(o.load.workSeconds - 5400)).toBeLessThan(5400 * 0.08)
+    }
+    // From a session the guide wrote another way, the plain row is offered and its own way is not.
+    expect(steadyOptions(options[0].text, [], paceText).map((o) => o.kind)).toEqual(['plain', 'drills', 'distance'])
+    expect(steadyOptions(options[1].text, [], paceText).map((o) => o.kind)).toEqual(['plain', 'rate', 'distance'])
+    expect(steadyOptions(options[2].text, [], paceText).map((o) => o.kind)).toEqual(['plain', 'rate', 'drills'])
+    expect(steadyOptions(options[0].text, [], paceText)[0].text).toBe(plain)
+  })
+
+  it('offers saved workouts that are all UT2 and within a tenth of the work time', () => {
+    const library = ["85' UT2 r20", "4 x 22' / 2' UT2", "60' UT2 r20", "3 x 30' / 5' UT1 r20-22", "2 x 40' / 2' UT2 + 4 x 250m / 2' AN", "3 x 30' / 1' UT2 r18-20", 'Weights']
+    const saved = steadyOptions("3 x 30' / 1' UT2 r18-20", library, paceText).filter((o) => o.kind === 'saved')
+    expect(saved.map((o) => o.text)).toEqual(["85' UT2 r20", "4 x 22' / 2' UT2"])
+  })
+
+  it('marks the swap as the same work on the plan the rower sees', () => {
+    const steady = plan.days[0].sessions[0]
+    const [choice] = steadyOptions(steady.text, [], paceText)
+    const swapped = applySwaps(plan, { [swapKey('2027-01-04', 0, steady.text)]: { text: choice.text, same: true } })
+    expect(swapped.days[0].sessions[0]).toMatchObject({ text: choice.text, swappedFrom: steady.text, sameWork: true })
+    expect(swapped.days[0].sessions[0].workout?.intervals.length).toBeGreaterThan(1)
   })
 })

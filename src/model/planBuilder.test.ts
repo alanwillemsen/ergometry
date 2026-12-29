@@ -15,6 +15,9 @@ import {
   generateAtrPlan,
   hasSessions,
   qualityCount,
+  isPlainSteady,
+  STEADY_DRILLS,
+  varySteady,
   type AtrOptions,
 } from './planBuilder'
 import { addDays, parsePlanText, planDayMap, planWeek, sessionLoad, weekLoad } from './plan'
@@ -96,7 +99,8 @@ describe('generateAtrPlan', () => {
     expect(w1.days[1][0]).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30")
     expect(w1.days[4][0]).toBe("3 x 10' / 4' AT r24-26 + 4 x 250m / 2' AN r34-36")
     expect(w1.days[0][0]).toBe("3 x 20' / 1' UT2 r18-20")
-    expect(w2.days[0][0]).toBe("3 x 25' / 1' UT2 r18-20")
+    // Written as 3 x 25', then broken up under the default limit of 20 minutes.
+    expect(w2.days[0][0]).toBe("5 x 15' / 1' UT2 r18-20")
     const trans = plan.weeks[5]
     expect([trans.days[1][0], trans.days[3][0], trans.days[5][0]].map((s) => s.match(/AT|TR|AN/)![0])).toEqual(['AT', 'TR', 'AN'])
     // The days between the harder sessions are UT2; UT1 follows the rest day.
@@ -302,8 +306,8 @@ describe('fitting weeks to the block targets', () => {
     // TR comes down to its share, and the AN the week lacked is added.
     expect(after.weeks[5].days.flat()).toEqual([
       "2 x 20' / 5' UT1 r20-22",
-      "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 20' / 1' UT2 r18-20 + 15' UT2 r18-20",
-      "20' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 3 x 15' / 1' UT2 r18-20",
+      "20' / 1' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 20' / 1' UT2 r18-20 + 15' UT2 r18-20",
+      "20' / 1' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 3 x 15' / 1' UT2 r18-20",
     ])
     // The test week is left as written.
     expect(after.weeks[9]).toEqual(before.weeks[9])
@@ -410,29 +414,145 @@ describe('breaks in steady rowing', () => {
     }
   })
 
+  it('splits equal pieces already a minute apart as one stretch', () => {
+    expect(breakUpSteady("3 x 25' / 1' UT2 r18-20")).toBe("5 x 15' / 1' UT2 r18-20")
+    expect(breakUpSteady("3 x 20' / 1' UT2 r18-20")).toBe("3 x 20' / 1' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 r18-20")).toBe("3 x 20' / 1' UT2 r18-20")
+  })
+
   it('writes a long steady piece as shorter ones a minute apart', () => {
-    expect(breakUpSteady("60' UT2 r18-20")).toBe("2 x 30' / 1' UT2 r18-20")
-    expect(breakUpSteady("70' UT2 r18-20")).toBe("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20")
-    expect(breakUpSteady("60' UT2 r18-20 + 15' UT1 r20-22")).toBe("2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22")
+    expect(breakUpSteady("60' UT2 r18-20", 30)).toBe("2 x 30' / 1' UT2 r18-20")
+    expect(breakUpSteady("70' UT2 r18-20", 30)).toBe("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 r18-20 + 15' UT1 r20-22", 30)).toBe("2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22")
     expect(breakUpSteady("90' UT2 r18-20", 45)).toBe("2 x 45' / 1' UT2 r18-20")
   })
 
   it('parts steady rowing from the next piece when the two would pass the limit', () => {
-    expect(breakUpSteady("30' UT2 r18-20 + 30' UT1 r20-22")).toBe("30' / 1' UT2 r18-20 + 30' UT1 r20-22")
-    expect(breakUpSteady("30' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")).toBe("30' / 1' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")
-    expect(breakUpSteady("10' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")).toBe("10' / 1' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")
+    expect(breakUpSteady("30' UT2 r18-20 + 30' UT1 r20-22", 30)).toBe("30' / 1' UT2 r18-20 + 30' UT1 r20-22")
+    expect(breakUpSteady("30' UT2 r18-20 + 4 x 1500m / 5' TR r28-30", 30)).toBe("30' / 1' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")
+    expect(breakUpSteady("10' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22", 30)).toBe("10' / 1' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")
   })
 
   it('leaves a session of less than an hour as written', () => {
     for (const text of ["40' UT2 r18-20", "55' UT2 r18-20", "30' UT2 r18-20 + 15' UT1 r20-22", "45' UT2 r18-20 + 4 x 250m / 2' AN r36-38"]) {
-      expect(breakUpSteady(text)).toBe(text)
+      expect(breakUpSteady(text, 30)).toBe(text)
     }
-    expect(breakUpSteady("60' UT2 r18-20")).toBe("2 x 30' / 1' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 r18-20", 30)).toBe("2 x 30' / 1' UT2 r18-20")
   })
 
   it('leaves alone what is short enough, a test, and text that is not a workout', () => {
     for (const text of ["30' UT2 r18-20", "3 x 30' / 1' UT2 r18-20", "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26", '6k test', 'Race day', 'Water']) {
-      expect(breakUpSteady(text)).toBe(text)
+      expect(breakUpSteady(text, 30)).toBe(text)
     }
+  })
+})
+
+describe('variety in steady rowing', () => {
+  const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
+  const seen = new Map<string, ReturnType<typeof sessionLoad>>()
+  const zonesOf = (text: string) => {
+    if (!seen.has(text)) {
+      const workout = workoutFromShorthand(text)
+      seen.set(text, workout ? sessionLoad(workout, fit) : null)
+    }
+    return seen.get(text)?.zones ?? null
+  }
+  const workSeconds = (text: string) => parseShorthand(text)!.reduce((sum, iv) => sum + (iv.work.kind === 'duration' ? iv.work.seconds : 0), 0)
+  const restSeconds = (text: string) => parseShorthand(text)!.reduce((sum, iv) => sum + (iv.rest.kind === 'duration' ? iv.rest.seconds : 0), 0)
+
+  it('steps the rate up through each ten minutes', () => {
+    expect(varySteady("20' UT2 r18-20", 'rate')).toBe("2 x (5' r18 + 3' r20 + 2' r22) UT2")
+    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'rate')).toBe("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2")
+    expect(varySteady("3 x 25' / 1' UT2 r18-20", 'rate')).toBe("3 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2")
+    expect(varySteady("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20", 'rate')).toBe(
+      "2 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2 + 2 x (5' r18 + 3' r20 + 2' r22) UT2",
+    )
+    expect(varySteady("30' UT2 r18-20 + 15' UT1 r20-22", 'rate')).toBe("3 x (5' r18 + 3' r20 + 2' r22) UT2 + 15' UT1 r20-22")
+  })
+
+  it('puts two minutes of a drill at every ten-minute mark of a piece', () => {
+    expect(varySteady("20' UT2 r18-20", 'drills')).toBe("(10' + 2' r18 [pause at body over] + 8') UT2 r18-20")
+    expect(varySteady("2 x 30' / 1' UT2 r18-20", 'drills')).toBe(
+      "(10' + 2' r18 [pause at body over] + 8' + 2' r18 [legs only] + 8' / 1' + 10' + 2' r18 [pause at half slide] + 8' + 2' r18 [feet out] + 8' / 1') UT2 r18-20",
+    )
+    // An hour in one piece has a drill at 10, 20, 30, 40 and 50 minutes: all five, in order.
+    const hour = parseShorthand(varySteady("60' UT2 r18-20", 'drills'))!
+    let at = 0
+    const marks: [number, string][] = []
+    for (const iv of hour) {
+      if (iv.notes) marks.push([at / 60, iv.notes])
+      at += iv.work.kind === 'duration' ? iv.work.seconds : 0
+    }
+    expect(marks).toEqual(STEADY_DRILLS.map((d, i) => [10 * (i + 1), d]))
+    for (const iv of hour) expect(iv.rate).toEqual(iv.notes ? { min: 18, max: 18 } : { min: 18, max: 20 })
+    // The drills carry on from where the last session stopped.
+    expect(varySteady("20' UT2 r18-20", 'drills', { firstDrill: 3 })).toContain('[feet out]')
+  })
+
+  it('sets each piece by distance, the nearest 500 m that stays within the limit', () => {
+    // 2:10 per 500 m: 25 minutes is 5769 m, and 30 minutes is 6923 m, but 7 km would take 30:20.
+    expect(varySteady("3 x 25' / 1' UT2 r18-20", 'distance', { secondsPer500: 130 })).toBe("3 x 6k / 1' UT2 r18-20")
+    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'distance', { secondsPer500: 130, limitMinutes: 30 })).toBe("3 x 6.5k / 1' UT2 r18-20")
+    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'distance', { secondsPer500: 130, limitMinutes: 45 })).toBe("3 x 7k / 1' UT2 r18-20")
+    expect(varySteady("45' UT2 r18-20", 'distance', { secondsPer500: 130 })).toBe('10.5k UT2 r18-20')
+    expect(varySteady("45' UT2 r18-20", 'distance')).toBe("45' UT2 r18-20")
+  })
+
+  it('keeps the work, the rest and the zone of the row it changes', () => {
+    for (const text of ["40' UT2 r18-20", "3 x 20' / 1' UT2 r18-20", "2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20", "2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22", "45' UT2 r18-20", "3 x 22' / 1' UT2 r18-20"]) {
+      for (const kind of ['rate', 'drills'] as const) {
+        const varied = varySteady(text, kind)
+        expect(varied, text).not.toBe(text)
+        expect(workSeconds(varied), varied).toBe(workSeconds(text))
+        expect(restSeconds(varied), varied).toBe(restSeconds(text))
+        expect(zonesOf(varied), varied).toEqual(zonesOf(text))
+      }
+    }
+  })
+
+  it('leaves alone a session with harder work in it, a test, and text that is not a workout', () => {
+    for (const text of ["20' UT2 r18-20 + 4 x 2k / 5' AT r24-26", "20' / 1' UT2 r18-20 + 5 x 500m / 3' AN r32-34 + 15' UT2 r18-20", "2 x 20' / 5' UT1 r20-22", '2k test', 'Water', "60' UT2 r18-20 + Weights"]) {
+      expect(isPlainSteady(text), text).toBe(false)
+      for (const kind of ['rate', 'drills', 'distance'] as const) expect(varySteady(text, kind, { secondsPer500: 130 })).toBe(text)
+    }
+  })
+
+  it('changes nothing in a plan unless asked', () => {
+    expect(generateAtrPlan({ ...base, steadyVariety: [] })).toEqual(generateAtrPlan(base))
+    // Without a profile there is no pace to set a distance by.
+    expect(generateAtrPlan({ ...base, steadyVariety: ['distance'] })).toEqual(generateAtrPlan(base))
+  })
+
+  it('takes the ways in turn through a plan, and leaves the hard sessions and the test week as they were', () => {
+    const plain = generateAtrPlan(base, { targets: PHASE_TARGETS, zonesOf })
+    const plan = generateAtrPlan({ ...base, steadyVariety: ['rate', 'drills', 'distance'] }, { targets: PHASE_TARGETS, zonesOf })
+    const kindOf = (text: string) => (text.includes('[') ? 'drills' : text.includes('r22') ? 'rate' : /\dk /.test(text) ? 'distance' : 'plain')
+    expect(plan.weeks[9]).toEqual(plain.weeks[9])
+    plan.weeks.slice(0, 9).forEach((week, w) => {
+      const kinds: string[] = []
+      week.days.forEach((day, d) =>
+        day.forEach((text, i) => {
+          const before = plain.weeks[w].days[d][i]
+          expect(parseShorthand(text), text).not.toBeNull()
+          // The PM5 takes no more than 50 intervals.
+          expect(parseShorthand(text)!.length, text).toBeLessThanOrEqual(50)
+          if (!isPlainSteady(before)) return expect(text).toBe(before)
+          kinds.push(kindOf(text))
+          const [was, is] = [zonesOf(before)!, zonesOf(text)!]
+          for (const z of TRAINING_ZONES) {
+            if (kindOf(text) === 'distance') expect(Math.abs(is[z] - was[z]), text).toBeLessThanOrEqual(was[z] * 0.08)
+            else expect(is[z], text).toBe(was[z])
+          }
+        }),
+      )
+      // No row is left plain, and a week of three or more easy rows has all three ways in it.
+      expect(kinds).not.toContain('plain')
+      if (kinds.length >= 3) expect(new Set(kinds).size, `week ${w + 1}`).toBe(3)
+    })
+    // The drills run on from session to session, so every one of them is rowed.
+    const all = plan.weeks.flatMap((w) => w.days.flat()).join(' ')
+    for (const drill of STEADY_DRILLS) expect(all).toContain(`[${drill}]`)
+    // The plan is still rows that read back the same.
+    expect(builderFromPlan(parsePlanText(builderToText(plan)).plan)).toEqual(plan)
   })
 })

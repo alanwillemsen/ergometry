@@ -21,6 +21,7 @@ import {
   type SessionLoad,
 } from '../model/plan'
 import { formatSplit } from '../lib/time'
+import { workoutFromShorthand } from '../model/shorthand'
 import { BlockName } from './BlockName'
 import { TestResultPrompt, type TestProfile } from './TestResultPrompt'
 import { useLoggedResults } from '../lib/loggedResultsState'
@@ -29,6 +30,9 @@ import {
   applySwaps,
   isHardSession,
   easySwapText,
+  plainSteady,
+  steadyOptions,
+  type SteadyKind,
   moveTarget,
   swapKey,
   swapOut,
@@ -124,6 +128,21 @@ export function ShareBar({ shares, label }: { shares: Record<TrainingZone, numbe
   )
 }
 
+const STEADY_KIND_LABEL: Record<SteadyKind, string> = {
+  plain: 'Plain steady',
+  rate: 'Rate steps',
+  drills: 'Technical drills',
+  distance: 'By distance',
+  saved: 'Your saved workout',
+}
+const STEADY_KIND_HINT: Record<SteadyKind, string> = {
+  plain: 'One rate throughout.',
+  rate: '5 minutes at rate 18, 3 at 20 and 2 at 22, over and over.',
+  drills: '2 minutes of a drill at rate 18 at every 10-minute mark; row the drills light and ignore the split.',
+  distance: 'Each piece set in metres.',
+  saved: '',
+}
+
 export function SessionChip({ load }: { load: SessionLoad | null | undefined }) {
   if (!load) return null
   const c = load.category
@@ -136,6 +155,7 @@ function SessionItem({
   detail,
   onOpen,
   onSwap,
+  onVary,
   onUndoSwap,
   onDropMoved,
 }: {
@@ -146,6 +166,8 @@ function SessionItem({
   onOpen: (s: PlanSession) => void
   /** Given for a hard session still to come: trade it for an easy row. */
   onSwap?: () => void
+  /** Given for a steady session still to come: choose another way to row it. */
+  onVary?: () => void
   /** Given for a session the rower swapped: put the coach's one back. */
   onUndoSwap?: () => void
   /** Given where the hard session moved to a later day: drop it instead. */
@@ -174,7 +196,9 @@ function SessionItem({
       </button>
       {session.swappedFrom && (
         <p className="plan-swap">
-          {session.movedFrom ? (
+          {session.sameWork ? (
+            <>Your choice in place of <span className="plan-swap-was">{session.swappedFrom}</span>.</>
+          ) : session.movedFrom ? (
             <>Moved here from {dayLong(session.movedFrom)}, in place of <span className="plan-swap-was">{session.swappedFrom}</span>.</>
           ) : (
             <>
@@ -191,6 +215,11 @@ function SessionItem({
               <button type="button" className="link-button" onClick={onDropMoved}>Drop it instead</button>
             </>
           )}
+        </p>
+      )}
+      {onVary && (
+        <p className="plan-swap">
+          <button type="button" className="link-button" onClick={onVary}>Row this a different way</button>
         </p>
       )}
       {onSwap && (
@@ -250,6 +279,18 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
     return map
   }, [plan, fit])
   const loadOf = (s: PlanSession) => loads.get(s.text) ?? null
+  // Any session text paced for this rower, and their UT2 pace, for offering other ways to row a steady session.
+  const paceText = useMemo(() => {
+    const seen = new Map<string, SessionLoad | null>()
+    return (text: string) => {
+      if (!seen.has(text)) {
+        const workout = fit ? workoutFromShorthand(text) : null
+        seen.set(text, workout && fit ? sessionLoad(workout, fit) : null)
+      }
+      return seen.get(text) ?? null
+    }
+  }, [fit])
+  const ut2Pace = useMemo(() => (paceText('10k UT2 r18-20')?.workSeconds ?? 0) / 20, [paceText])
 
   const saveSwaps = (next: Swaps) => {
     setSwaps(next)
@@ -275,11 +316,27 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
       }
     }
     const load = loadOf(s)
-    if (date < today || !load || !isHardSession(load)) return {}
+    if (date < today || !load) return {}
+    // A steady row can be rowed another way; the choices are worked out when asked for.
+    if (!isHardSession(load)) {
+      return s.workout && plainSteady(s.workout.intervals, ut2Pace) ? { onVary: () => setVaryAsk({ date, index, session: s }) } : {}
+    }
     // Asked about first: the explanation and what will happen are in a dialog.
     return { onSwap: () => setSwapAsk({ date, index, session: s }) }
   }
   const [swapAsk, setSwapAsk] = useState<{ date: string; index: number; session: PlanSession } | null>(null)
+  // Another way to row a steady session: asked for, then chosen from a list.
+  const [varyAsk, setVaryAsk] = useState<{ date: string; index: number; session: PlanSession } | null>(null)
+  const varyOptions = useMemo(
+    () => (varyAsk && fit ? steadyOptions(varyAsk.session.text, library, paceText) : []),
+    [varyAsk, fit, library, paceText],
+  )
+  const chooseVary = (text: string) => {
+    if (!varyAsk) return
+    const live = Object.entries(swaps).filter(([k]) => k.slice(0, 10) >= today)
+    saveSwaps({ ...Object.fromEntries(live), [swapKey(varyAsk.date, varyAsk.index, varyAsk.session.text)]: { text, same: true } })
+    setVaryAsk(null)
+  }
   const confirmSwap = () => {
     if (!swapAsk) return
     // Swaps for days gone by are dropped as new ones are made.
@@ -420,6 +477,54 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
               <button type="button" className="select-btn" onClick={sheet.refresh}>Try again</button>
             )}
             <button type="button" className="select-btn" onClick={sheet.unfollow}>Keep the previous plan</button>
+          </div>
+        </div>
+      )}
+
+      {varyAsk && (
+        <div className="leave-prompt-backdrop" onClick={() => setVaryAsk(null)}>
+          <div
+            className="leave-prompt plan-swap-ask plan-vary-ask"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="plan-vary-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 id="plan-vary-title">Row this a different way</h3>
+            <p className="plan-swap-what">{varyAsk.session.text}</p>
+            <p>
+              Every choice here is UT2 at the same target split, so your week's time in each zone stays as planned.
+              Only your own plan changes, and you can put it back.
+            </p>
+            {varyOptions.length === 0 ? (
+              <p>There is no other way to offer for this session.</p>
+            ) : (
+              <ul className="plan-vary-list">
+                {varyOptions.map((o) => {
+                  const planned = loadOf(varyAsk.session)
+                  const diff = planned ? Math.round((o.load.workSeconds - planned.workSeconds) / 60) : 0
+                  return (
+                    <li key={o.text}>
+                      <button type="button" className="plan-vary-option" onClick={() => chooseVary(o.text)}>
+                        <strong>{STEADY_KIND_LABEL[o.kind]}</strong>
+                        <span className="plan-vary-text">{o.text}</span>
+                        <span className="plan-vary-meta">
+                          {STEADY_KIND_HINT[o.kind] && `${STEADY_KIND_HINT[o.kind]} `}
+                          {hoursMinutes(o.load.workSeconds)} of rowing
+                          {diff !== 0 && `, ${Math.abs(diff)} min ${diff < 0 ? 'shorter' : 'longer'} than planned`}
+                          {`, about ${km(o.load.meters)}.`}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            <div className="leave-prompt-actions">
+              <button type="button" className="view-secondary-btn" autoFocus onClick={() => setVaryAsk(null)}>
+                Keep it as planned
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1012,6 +1117,8 @@ function SessionHelp() {
           <tr><th scope="row"><code>8 x 250m / 2'</code></th><td>No zone, so each rower gets their best-effort splits</td></tr>
           <tr><th scope="row"><code>5 x 5:00 / 5:00 TR</code></th><td>Times can be m:ss; TR and AN are best effort up to that zone</td></tr>
           <tr><th scope="row"><code>2 x 20' / 5' UT1 + 10' AT</code></th><td>Sets joined with +</td></tr>
+          <tr><th scope="row"><code>3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2</code></th><td>Sets in brackets are rowed as one and repeated; the rest, zone or rate after the brackets is for the whole group</td></tr>
+          <tr><th scope="row"><code>10' UT2 r18-20 + 2' UT2 r18 [legs only]</code></th><td>A note in square brackets is shown to the rower during that piece</td></tr>
           <tr><th scope="row"><code>2k test</code></th><td>A single all-out piece</td></tr>
           <tr><th scope="row"><code>Weights</code></th><td>Anything else is shown as written</td></tr>
         </tbody>

@@ -1,7 +1,9 @@
 import { TRAINING_ZONES, type TrainingZone } from './pacing'
 import { addDays, todayIso, type PlanSession, type PlanWeek, type SessionLoad, type TrainingPlan } from './plan'
 import { MAX_HARD_PER_7_DAYS, RECOVERY_HOURS, sessionKind, type ReviewedSession } from './review'
-import { workoutFromShorthand } from './shorthand'
+import { parseShorthand, workoutFromShorthand } from './shorthand'
+import { varySteady, type SteadyVariation } from './planBuilder'
+import type { WorkoutInterval } from './workouts'
 
 // The plan as one rower lives it. The coach's plan says what was meant; what
 // the rower actually rowed, and how they feel on the day, are allowed to bend
@@ -21,6 +23,8 @@ export interface Swap {
   movedTo?: string
   /** On the slot a hard session landed in: the day it came from. */
   movedFrom?: string
+  /** The same steady work rowed another way (see steadyOptions), not a hard session traded in. */
+  same?: boolean
 }
 
 /** The rower's swaps by swapKey. */
@@ -60,6 +64,7 @@ export function applySwaps(plan: TrainingPlan, swaps: Swaps): TrainingPlan {
             swappedFrom: s.text,
             ...(swap.movedTo ? { movedTo: swap.movedTo } : {}),
             ...(swap.movedFrom ? { movedFrom: swap.movedFrom } : {}),
+            ...(swap.same ? { sameWork: true } : {}),
           }
         }),
       }
@@ -155,6 +160,108 @@ export function swapOut(
     [from]: { text: easy.text, pair: to, movedTo: target.date },
     [to]: { text: session.text, pair: from, movedFrom: date },
   }
+}
+
+// ── Another way to row a steady session ─────────────────────────────────────
+// A UT2 row can be rowed several ways without changing what it is for: plain,
+// with the rate stepping, with drills, or set by distance (see varySteady in
+// planBuilder), or as one of the rower's own saved UT2 workouts of about the
+// same length. Which one is the rower's call on the day. Only sessions that
+// are UT2 from start to finish are offered, and only UT2 is offered in their
+// place, so the week's time in each zone stays what the coach planned.
+
+export type SteadyKind = 'plain' | SteadyVariation | 'saved'
+
+export interface SteadyOption {
+  kind: SteadyKind
+  text: string
+  load: SessionLoad
+}
+
+/** A saved workout is offered when its work time is within this share of the session's. */
+export const SAME_WORK_TOLERANCE = 0.1
+/** A session shorter than this is not worth changing up. */
+export const STEADY_OPTION_MIN_MINUTES = 20
+
+/**
+ * A session that is all UT2, written the plain way: its pieces and the rests
+ * between them, at rate 18 to 20. A piece set by distance is given the
+ * nearest five minutes at `secondsPer500`. Null when the session is anything
+ * else, or its times are not whole minutes.
+ */
+export function plainSteady(intervals: ReadonlyArray<WorkoutInterval>, secondsPer500: number): string | null {
+  const pieces: { minutes: number; rest: number }[] = []
+  let run = 0
+  let byDistance = false
+  for (let i = 0; i < intervals.length; i++) {
+    const iv = intervals[i]
+    if (iv.band !== 'UT2') return null
+    if (iv.work.kind === 'distance') {
+      if (!(secondsPer500 > 0)) return null
+      byDistance = true
+      run += (iv.work.meters / 500) * secondsPer500
+    } else run += iv.work.seconds
+    if (iv.rest.kind === 'none' && i < intervals.length - 1) continue
+    const minutes = byDistance ? Math.max(5, Math.round(run / 300) * 5) : run / 60
+    const rest = iv.rest.kind === 'duration' ? iv.rest.seconds / 60 : 0
+    if (!Number.isInteger(minutes) || !Number.isInteger(rest)) return null
+    pieces.push({ minutes, rest })
+    run = 0
+    byDistance = false
+  }
+  if (pieces.reduce((sum, p) => sum + p.minutes, 0) < STEADY_OPTION_MIN_MINUTES) return null
+  const sets: string[] = []
+  for (let i = 0; i < pieces.length; ) {
+    const { minutes, rest } = pieces[i]
+    let count = 1
+    while (pieces[i + count]?.minutes === minutes && pieces[i + count]?.rest === rest) count++
+    sets.push(`${count > 1 ? `${count} x ` : ''}${minutes}'${rest > 0 ? ` / ${rest}'` : ''} UT2 r18-20`)
+    i += count
+  }
+  return sets.join(' + ')
+}
+
+/** Which way a steady session is written now. */
+function steadyKindOf(intervals: ReadonlyArray<WorkoutInterval>): Exclude<SteadyKind, 'saved'> {
+  if (intervals.some((iv) => (iv.notes ?? '').trim() !== '')) return 'drills'
+  if (intervals.some((iv) => iv.work.kind === 'distance')) return 'distance'
+  const rate = (iv: WorkoutInterval) => `${iv.rate?.min}-${iv.rate?.max}`
+  return intervals.some((iv) => rate(iv) !== rate(intervals[0])) ? 'rate' : 'plain'
+}
+
+/**
+ * Other ways to row a steady session: the ways it is not written already,
+ * then the rower's saved workouts that are all UT2 and about as long. Empty
+ * when the session is not UT2 throughout. `loadOf` paces a session text for
+ * this rower, or gives null when it is not a workout.
+ */
+export function steadyOptions(text: string, library: ReadonlyArray<string>, loadOf: (text: string) => SessionLoad | null): SteadyOption[] {
+  const intervals = parseShorthand(text)
+  const load = loadOf(text)
+  if (!intervals || !load) return []
+  const tenK = loadOf('10k UT2 r18-20')
+  const secondsPer500 = tenK ? tenK.workSeconds / 20 : 0
+  const plain = plainSteady(intervals, secondsPer500)
+  if (!plain) return []
+  const now = steadyKindOf(intervals)
+  const out: SteadyOption[] = []
+  const offer = (kind: SteadyKind, written: string) => {
+    const l = written === text || out.some((o) => o.text === written) ? null : loadOf(written)
+    if (l) out.push({ kind, text: written, load: l })
+  }
+  // The pieces are the plan's own, so a distance is the nearest to each one: no limit on length is applied.
+  for (const kind of ['plain', 'rate', 'drills', 'distance'] as const) {
+    if (kind === now) continue
+    const written: string = kind === 'plain' ? plain : varySteady(plain, kind, { secondsPer500, limitMinutes: 0 })
+    if (kind === 'plain' || written !== plain) offer(kind, written)
+  }
+  for (const saved of library) {
+    const l = loadOf(saved)
+    if (!l || l.zones.UT2 <= 0 || TRAINING_ZONES.some((z) => z !== 'UT2' && l.zones[z] > 0)) continue
+    if (Math.abs(l.workSeconds - load.workSeconds) > load.workSeconds * SAME_WORK_TOLERANCE) continue
+    offer('saved', saved.replace(/\s+/g, ' ').trim())
+  }
+  return out
 }
 
 // ── Planned against rowed ───────────────────────────────────────────────────

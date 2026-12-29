@@ -4,6 +4,7 @@ import { PHASE_LABEL, TRAINING_PHASES, type PhaseTargets, type TrainingPhase } f
 import { addDays, daysBetween, hoursMinutes, isIsoDate, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
 import { workoutFromShorthand } from '../model/shorthand'
 import {
+  ATR_BACK_PAIN_PIECE_MINUTES,
   ATR_DEFAULT_PIECE_MINUTES,
   ATR_DEFAULT_SESSION_MINUTES,
   ATR_MAX_PIECE_MINUTES,
@@ -24,11 +25,13 @@ import {
   generateAtrPlan,
   hasSessions,
   RCA_STAGES,
+  STEADY_VARIATIONS,
   type AtrOptions,
   type BuilderPlan,
   type BuilderWeek,
   type FinalDay,
   type MidTest,
+  type SteadyVariation,
 } from '../model/planBuilder'
 import { SessionChip, ShareBar } from './TrainingPlanView'
 import { IsoDateInput } from './IsoDateInput'
@@ -58,6 +61,12 @@ const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6].map((i) =>
 )
 const shortDay = (iso: string) => localDate(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })
 const dayMonth = (iso: string) => localDate(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
+
+const STEADY_VARIETY_LABELS: [SteadyVariation, string][] = [
+  ['rate', 'Rate steps'],
+  ['drills', 'Technical drills'],
+  ['distance', 'Pieces by distance'],
+]
 
 const ALWAYS_OFFERED = ['2k test', '6k test', '1k test', 'Weights', 'Rest']
 
@@ -146,6 +155,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
     midTest: 'alternate',
     maxSessionMinutes: ATR_DEFAULT_SESSION_MINUTES,
     maxPieceMinutes: ATR_DEFAULT_PIECE_MINUTES,
+    steadyVariety: STEADY_VARIATIONS,
   }))
   const datesOk = isIsoDate(startDate) && isIsoDate(answers.endDate)
   // Whole weeks, Monday to Sunday, from the week of the first day to the week of the last.
@@ -339,6 +349,34 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </select>
           </label>
         </div>
+        <fieldset className="plan-guide-variety">
+          <legend>Change up the UT2 rows with</legend>
+          {STEADY_VARIETY_LABELS.map(([kind, label]) => (
+            <label key={kind}>
+              <input
+                type="checkbox"
+                className="seg-checkbox"
+                checked={!!guide.steadyVariety?.includes(kind)}
+                disabled={kind === 'distance' && !fit}
+                onChange={(e) =>
+                  setAnswers({
+                    ...answers,
+                    steadyVariety: STEADY_VARIATIONS.filter((v) => (v === kind ? e.target.checked : guide.steadyVariety?.includes(v))),
+                  })
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+        <p className="hint">
+          The ticked ways are taken in turn through each week's easy rows; with none ticked, every row is plain steady
+          rowing. All of them are the same UT2 work at the same target split. Rate steps go 5 minutes at rate 18, 3 at
+          20 and 2 at 22, over and over. Drills are 2 minutes at rate 18 at every 10-minute mark, a different drill
+          each time, shown to the rower in square brackets; row them light and ignore the split. Pieces by distance
+          are the nearest 500 m to the piece's minutes at {fit ? 'your' : "the rower's"} UT2 pace{fit ? '' : ', so they need a profile'}.
+          Steady rowing around a harder set, and the week of a test, stay plain.
+        </p>
         {stage && (
           <p className="hint">
             Rowing Canada's athlete development pathway puts {stage.name} at {stage.sessions[0]} to {stage.sessions[1]}{' '}
@@ -354,12 +392,12 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
           World Rowing's 2021 guidance on low back pain links erg sessions of more than 30 minutes without a break to a
           higher risk of back pain.
         </p>
-        {guide.maxPieceMinutes! > ATR_DEFAULT_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
+        {guide.maxPieceMinutes! > ATR_BACK_PAIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
           <ul className="review-flags">
             <li>
               <strong>Pieces of up to {guide.maxPieceMinutes} minutes without a break may raise the risk of low back pain</strong>
               <span>
-                In surveys of rowers, erg pieces longer than {ATR_DEFAULT_PIECE_MINUTES} minutes without a break go with
+                In surveys of rowers, erg pieces longer than {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a break go with
                 more back pain, and studies of hour-long erg rows find the lower back flexing further as it tires. This
                 is an association, not a proven limit. The risk matters most for rowers who have had back pain before.
               </span>

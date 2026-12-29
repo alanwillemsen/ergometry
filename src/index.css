@@ -1576,17 +1576,18 @@ code {
   letter-spacing: 0.03em;
   line-height: 0.9;
 }
-/* Coach notes for the current interval — readable from rowing distance, so
-   sized comparable to .rd-target-unit and rendered upright (italic at vh
-   sizes turns blurry on phones mounted at arm's length). Capped to ~one
-   viewport-width so very long notes wrap rather than blowing the layout out. */
-.rd-notes {
-  margin-top: 1.5vh;
-  font-size: 8vh;
-  color: #ddd;
-  max-width: 90vw;
-  line-height: 1.15;
+/* Coach notes for the piece being rowed, in place of the next split: bold and
+   white, at the same size up to 24 characters (wrapping on a narrow screen), and
+   smaller on two or three lines when they are longer. */
+.rd-target-next.rd-notes {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: #fff;
+  font-weight: 700;
+  line-height: 1;
 }
+.rd-target-next.rd-notes.is-long { font-size: min(10vh, 6.5vw); }
+.rd-target-next.rd-notes.is-longer { font-size: min(7vh, 4.5vw); }
 .rd-interval {
   grid-column: 2;
   grid-row: 2;
@@ -2460,6 +2461,9 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
   background: var(--panel-bg); color: var(--text-h); font: 400 0.875rem var(--sans);
 }
 .plan-builder .field input, .plan-builder .field select { width: 100%; }
+.plan-guide-variety { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; padding: 0; border: 0; font-size: 0.875rem; color: var(--text-h); }
+.plan-guide-variety legend { padding: 0; margin-bottom: 4px; font-size: 0.8125rem; color: var(--text); }
+.plan-guide-variety label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .plan-guide-layout { margin: 0 0 8px; font-size: 0.875rem; color: var(--text-h); }
 .plan-start { max-width: 240px; }
 .plan-bweek { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
@@ -2560,3 +2564,13 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-swap-ask p { margin: 0 0 10px; line-height: 1.45; }
 .plan-swap-ask .plan-swap-what { font-family: var(--mono); font-size: 0.8125rem; color: var(--text-h); }
 .plan-swap-ask strong { color: var(--text-h); }
+.plan-vary-ask { max-width: 520px; max-height: 90vh; overflow-y: auto; }
+.plan-vary-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.plan-vary-option {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 8px 10px; text-align: left; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); color: var(--text); font: 400 0.8125rem var(--sans);
+}
+.plan-vary-option:hover, .plan-vary-option:focus-visible { border-color: var(--accent); }
+.plan-vary-option strong { font-size: 0.875rem; }
+.plan-vary-text { font-family: var(--mono); color: var(--text-h); overflow-wrap: anywhere; }
+

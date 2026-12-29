@@ -116,6 +116,8 @@ export interface AtrOptions {
   maxSessionMinutes?: number
   /** The longest the guide has a rower row without a break. Left out = ATR_DEFAULT_PIECE_MINUTES. */
   maxPieceMinutes?: number
+  /** Ways the guide may change up its plain UT2 rows, taken in turn. Left out or empty = every row plain. */
+  steadyVariety?: SteadyVariation[]
 }
 
 /** What the guide needs to fit each week to its block's target time in zone. */
@@ -131,7 +133,9 @@ export const ATR_DEFAULT_SESSION_MINUTES = 90
 
 export const ATR_MIN_PIECE_MINUTES = 20
 export const ATR_MAX_PIECE_MINUTES = ATR_MAX_SESSION_MINUTES
-export const ATR_DEFAULT_PIECE_MINUTES = 30
+export const ATR_DEFAULT_PIECE_MINUTES = 20
+/** The piece length World Rowing's 2021 consensus ties to more back pain when rowed without a break. */
+export const ATR_BACK_PAIN_PIECE_MINUTES = 30
 
 export const ATR_MIN_WEEKS = 3
 export const ATR_MAX_WEEKS = 36
@@ -683,23 +687,46 @@ export function breakUpSteady(text: string, limitMinutes: number = ATR_DEFAULT_P
   if (total < ATR_UNBROKEN_SESSION_MINUTES * 60) return text
   const breakOf = (): WorkoutInterval['rest'] => ({ kind: 'duration', seconds: PIECE_BREAK_SECONDS })
   const split = new Set<WorkoutInterval>()
+  const isPieceBreak = (rest: WorkoutInterval['rest']) =>
+    rest.kind === 'duration' && rest.seconds === PIECE_BREAK_SECONDS
   for (const part of parts) {
-    part.intervals = part.intervals!.flatMap((iv) => {
+    const ivs = part.intervals!
+    const next: WorkoutInterval[] = []
+    for (let i = 0; i < ivs.length; ) {
+      const iv = ivs[i]
       const steady = iv.band === 'UT2' || iv.band === 'UT1'
-      if (!steady || iv.work.kind !== 'duration' || iv.work.seconds <= limit || iv.work.seconds % 60 !== 0) return [iv]
+      if (!steady || iv.work.kind !== 'duration' || iv.work.seconds <= limit || iv.work.seconds % 60 !== 0) {
+        next.push(iv)
+        i++
+        continue
+      }
+      // Equal pieces already a minute apart are split as one stretch, so 3 x 25' under a
+      // limit of 20 comes out as 5 x 15' and not as 15' and 10' by turns.
+      const like = JSON.stringify({ ...iv, rest: null })
+      let end = i
+      while (
+        end + 1 < ivs.length &&
+        isPieceBreak(ivs[end].rest) &&
+        JSON.stringify({ ...ivs[end + 1], rest: null }) === like
+      ) {
+        end++
+      }
+      const closing = ivs[end].rest
       part.changed = true
-      const lengths = steadyPieces(iv.work.seconds / 60, limitMinutes)
-      return lengths.map((m, i) => {
+      const lengths = steadyPieces(((end - i + 1) * iv.work.seconds) / 60, limitMinutes)
+      lengths.forEach((m, k) => {
         const piece: WorkoutInterval = {
           ...iv,
           work: { kind: 'duration', seconds: m * 60 },
-          // The last piece keeps the rest the whole one was written with.
-          rest: i === lengths.length - 1 && iv.rest.kind !== 'none' ? iv.rest : breakOf(),
+          // The last piece keeps the rest the whole stretch was written with.
+          rest: k === lengths.length - 1 && closing.kind !== 'none' ? closing : breakOf(),
         }
         split.add(piece)
-        return piece
+        next.push(piece)
       })
-    })
+      i = end + 1
+    }
+    part.intervals = next
   }
   const all = parts.flatMap((part) => part.intervals!.map((iv) => ({ part, iv })))
   let run = 0
@@ -722,6 +749,132 @@ export function breakUpSteady(text: string, limitMinutes: number = ATR_DEFAULT_P
   if (!parts.some((p) => p.changed)) return text
   const written = parts.map((p) => (p.changed ? formatShorthand({ intervals: p.intervals! }) : p.text))
   return written.some((w) => w === null) ? text : written.join(' + ')
+}
+
+// ── Variety in steady rowing ────────────────────────────────────────────────
+// An hour of UT2 at one rate is dull, and dull rowing gets skipped or rowed
+// badly. The guide can write its plain UT2 rows three other ways, taking them
+// in turn so no two easy rows in a week are alike. All of them are the same
+// UT2 work: the target split does not change, only what the rower does with it.
+//
+//   rate      the rate steps up through each ten minutes: 5' at 18, 3' at 20,
+//             2' at 22. At a fixed split a higher rate is a lighter stroke.
+//   drills    two minutes of a technical drill at rate 18 at every ten-minute
+//             mark of a piece, a different drill each time.
+//   distance  each piece set in metres, the nearest 500 m to its minutes at
+//             this rower's UT2 pace.
+//
+// Only rows that are all easy are changed. Steady rowing before or after a
+// harder set is left plain, and so is a test week.
+
+export type SteadyVariation = 'rate' | 'drills' | 'distance'
+export const STEADY_VARIATIONS: SteadyVariation[] = ['rate', 'drills', 'distance']
+
+const RATE_STEPS = "5' r18 + 3' r20 + 2' r22"
+const RATE_STEPS_MINUTES = 10
+const DRILL_EVERY_MINUTES = 10
+const DRILL_MINUTES = 2
+export const STEADY_DRILLS = ['pause at body over', 'legs only', 'pause at half slide', 'feet out', 'eyes closed, 10 strokes at a time']
+
+// A UT2 piece or set of pieces as the guide writes it.
+const PLAIN_UT2 = /^(?:(\d+) x )?(\d+)'(?: \/ (\d+)')? UT2 r18-20$/
+
+interface PlainRow {
+  count: number
+  minutes: number
+  /** Minutes of rest after each piece; 0 for none. */
+  rest: number
+}
+
+const readPlain = (part: string): PlainRow | null => {
+  const m = PLAIN_UT2.exec(part)
+  return m ? { count: m[1] ? Number(m[1]) : 1, minutes: Number(m[2]), rest: m[3] ? Number(m[3]) : 0 } : null
+}
+
+const restText = (rest: number) => (rest > 0 ? ` / ${rest}'` : '')
+
+function rateSteps({ count, minutes, rest }: PlainRow): string | null {
+  const reps = Math.floor(minutes / RATE_STEPS_MINUTES)
+  const over = minutes - reps * RATE_STEPS_MINUTES
+  if (reps === 0) return null
+  if (count === 1 && rest === 0 && over === 0) return `${reps > 1 ? `${reps} x ` : ''}(${RATE_STEPS}) UT2`
+  const steps = reps > 1 ? `${reps} x (${RATE_STEPS})` : RATE_STEPS
+  // Minutes left over after the last full step are rowed at the lowest rate.
+  const piece = over > 0 ? `${steps} + ${over}' r18` : steps
+  return `${count > 1 ? `${count} x ` : ''}(${piece})${restText(rest)} UT2`
+}
+
+function withDrills(rows: PlainRow[], firstDrill: number): string | null {
+  if (rows.every((r) => r.minutes < DRILL_EVERY_MINUTES + DRILL_MINUTES)) return null
+  let drill = firstDrill
+  const pieces: string[] = []
+  for (const { count, minutes, rest } of rows) {
+    for (let c = 0; c < count; c++) {
+      const lead = Math.min(DRILL_EVERY_MINUTES, minutes)
+      const segments: { minutes: number; drill?: string }[] = [{ minutes: lead }]
+      let at = lead
+      while (at + DRILL_MINUTES <= minutes) {
+        segments.push({ minutes: DRILL_MINUTES, drill: STEADY_DRILLS[drill++ % STEADY_DRILLS.length] })
+        at += DRILL_MINUTES
+        const steady = Math.min(DRILL_EVERY_MINUTES - DRILL_MINUTES, minutes - at)
+        if (steady > 0) segments.push({ minutes: steady })
+        at += steady
+      }
+      pieces.push(
+        segments
+          .map((seg, i) => `${seg.minutes}'${i === segments.length - 1 ? restText(rest) : ''}${seg.drill ? ` r18 [${seg.drill}]` : ''}`)
+          .join(' + '),
+      )
+    }
+  }
+  return `(${pieces.join(' + ')}) ${UT2_RATE}`
+}
+
+function byDistance({ count, minutes, rest }: PlainRow, secondsPer500: number, limitMinutes: number): string | null {
+  if (!(secondsPer500 > 0)) return null
+  let meters = Math.round((minutes * 60) / secondsPer500) * 500
+  // A piece that was within the limit on unbroken rowing stays within it.
+  if (minutes <= limitMinutes && (meters / 500) * secondsPer500 > limitMinutes * 60) meters -= 500
+  if (meters < 1000) return null
+  return `${count > 1 ? `${count} x ` : ''}${meters / 1000}k${restText(rest)} ${UT2_RATE}`
+}
+
+/** True when the session is all easy rowing with a plain UT2 row in it: one the guide may change up. */
+export function isPlainSteady(text: string): boolean {
+  const parts = text.split(' + ')
+  return parts.some((p) => readPlain(p)) && !parts.some((p) => /\b(AT|TR|AN)\b/.test(p) || !parseShorthand(p))
+}
+
+/**
+ * A plain steady session written one of the other ways. `firstDrill` is which
+ * drill a drills session opens with, and `secondsPer500` the rower's UT2 pace,
+ * which a session by distance needs. Text that is not a plain steady session,
+ * or that the variation cannot be made of, comes back as it was.
+ */
+export function varySteady(
+  text: string,
+  variation: SteadyVariation,
+  { firstDrill = 0, secondsPer500 = 0, limitMinutes = ATR_DEFAULT_PIECE_MINUTES }: { firstDrill?: number; secondsPer500?: number; limitMinutes?: number } = {},
+): string {
+  if (!isPlainSteady(text)) return text
+  const parts = text.split(' + ')
+  const out: string[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const row = readPlain(parts[i])
+    if (!row) {
+      out.push(parts[i])
+      continue
+    }
+    if (variation === 'drills') {
+      // UT2 sets side by side are one run of pieces, so the drills carry on through them.
+      const rows = [row]
+      while (i + 1 < parts.length && readPlain(parts[i + 1])) rows.push(readPlain(parts[++i])!)
+      out.push(withDrills(rows, firstDrill) ?? parts.slice(i - rows.length + 1, i + 1).join(' + '))
+      continue
+    }
+    out.push((variation === 'rate' ? rateSteps(row) : byDistance(row, secondsPer500, limitMinutes)) ?? parts[i])
+  }
+  return out.join(' + ')
 }
 
 // The week of a test or race is laid out backwards from the day itself, and
@@ -786,7 +939,8 @@ function easeIntoTest(before: BuilderWeek, kind: TestKind, testDay: number, rest
 /**
  * A whole plan from the guide's answers. With `fit`, each week but a test
  * week is fitted to its block's target. Steady rowing is written in pieces no
- * longer than `maxPieceMinutes`, in sessions of an hour or more (see breakUpSteady). The last cycle ends on the chosen
+ * longer than `maxPieceMinutes`, in sessions of an hour or more (see breakUpSteady),
+ * and plain UT2 rows are changed up as `steadyVariety` allows (see varySteady). The last cycle ends on the chosen
  * final day. An earlier one ends on its test (see MidTest), on the Saturday
  * of its last week, or on a taper week when there is none.
  */
@@ -814,6 +968,7 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
     Math.min(ATR_MAX_PIECE_MINUTES, Math.round(options.maxPieceMinutes ?? ATR_DEFAULT_PIECE_MINUTES)),
   )
   const out: BuilderWeek[] = []
+  const testWeeks = new Set<number>()
   let weekOfBlock = 0
   blocks.forEach((block, w) => {
     weekOfBlock = w > 0 && blocks[w - 1] === block ? weekOfBlock + 1 : 0
@@ -828,6 +983,7 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
       const kind: TestKind = last ? (oneK ? '1k' : options.finalDay === '6k test' ? '6k' : '2k') : test === '6k test' ? '6k' : '2k'
       if (w > 0) easeIntoTest(out[w - 1], kind, testDay, restDay)
       out.push(testWeek(test, kind, testDay, sessions, restDay))
+      testWeeks.add(w)
       return
     }
     // The last realization block sharpens for the final day's distance.
@@ -838,5 +994,28 @@ export function generateAtrPlan(options: AtrOptions, fit?: AtrFit): BuilderPlan 
   })
   // Last of all, so the weeks are fitted as whole rows and then broken up.
   const broken = out.map((week) => ({ ...week, days: week.days.map((day) => day.map((text) => breakUpSteady(text, piece))) }))
-  return { start, weeks: broken }
+  // A session by distance needs the rower's UT2 pace, so it is left out without a profile.
+  const tenK = fit ? zonesOf('10k UT2 r18-20') : null
+  const secondsPer500 = tenK ? TRAINING_ZONES.reduce((sum, z) => sum + tenK[z], 0) / 20 : 0
+  const variety = STEADY_VARIATIONS.filter((v) => options.steadyVariety?.includes(v) && (v !== 'distance' || secondsPer500 > 0))
+  if (variety.length === 0) return { start, weeks: broken }
+  // The drills run on from one drills session to the next, so a short session does not always get the same ones.
+  let drill = 0
+  const varied = broken.map((week, w) => {
+    if (testWeeks.has(w)) return week
+    // Each week starts one further round the list, so a given day's row changes from week to week.
+    let turn = w
+    return {
+      ...week,
+      days: week.days.map((day) =>
+        day.map((text) => {
+          if (!isPlainSteady(text)) return text
+          const written = varySteady(text, variety[turn++ % variety.length], { firstDrill: drill, secondsPer500, limitMinutes: piece })
+          drill += written.split('[').length - 1
+          return written
+        }),
+      ),
+    }
+  })
+  return { start, weeks: varied }
 }

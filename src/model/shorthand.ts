@@ -9,6 +9,9 @@ import type { Band, Rep, Rest, Workout, WorkoutInterval, ZoneCap } from './worko
 //   8 x 250m / 2'               no zone: Best effort
 //   5 x 5:00 / 5:00r            times may be written m:ss
 //   2 x 20' / 5' UT1 + 10' AT   sets joined with +
+//   3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2
+//                               sets in brackets, rowed as one and repeated
+//   2' UT2 r18 [legs only]      a note for the rower in square brackets
 //   2K   or   6K test           a single piece
 //
 // The reading is strict. Text with anything in it that is not understood is
@@ -110,27 +113,17 @@ function rateOf(lo: string, hi: string | undefined): Rate | false {
   return min >= 14 && max <= 50 && min <= max ? { min, max } : false
 }
 
-interface Part {
-  count: number
-  work: Rep
-  rest: Rest
+interface Mods {
   band?: Band
   zoneCap?: ZoneCap
   rate?: Rate
+  notes?: string
 }
 
-function parsePart(text: string): Part | null {
-  const s: Scan = { rest: text.trim() }
-  const countMatch = take(s, /^(\d{1,3})\s?x\s?/i)
-  const count = countMatch ? Number(countMatch[1]) : 1
-  if (count < 1 || count > 200) return null
-  const work = takeLength(s)
-  if (!work) return null
-  if (work.kind === 'distance' ? work.meters < 50 : work.seconds < 5) return null
-  const rest = takeRest(s)
-  if (rest === false) return null
-
-  const part: Part = { count, work, rest: rest ?? { kind: 'none' } }
+// What follows the work and rest: zone, rate and a note in square brackets,
+// in any order. Null when there is anything else.
+function takeMods(s: Scan): Mods | null {
+  const mods: Mods = {}
   let zone: string | null = null
   for (;;) {
     take(s, /^[\s,]+/)
@@ -142,8 +135,17 @@ function parsePart(text: string): Part | null {
     if (!m) m = take(s, /^(\d{2})(?:\s?-\s?(\d{2}))?\s?spm(?![a-z])/i)
     if (m) {
       const rate = rateOf(m[1], m[2])
-      if (!rate || part.rate) return null
-      part.rate = rate
+      if (!rate || mods.rate) return null
+      mods.rate = rate
+      continue
+    }
+
+    // "[legs only]": a note for the rower, shown while the piece is rowed.
+    m = take(s, /^\[([^[\]]*)\]/)
+    if (m) {
+      const notes = m[1].trim()
+      if (notes === '' || mods.notes) return null
+      mods.notes = notes
       continue
     }
 
@@ -167,29 +169,132 @@ function parsePart(text: string): Part | null {
     if (take(s, /^(?:test|best effort|max effort|all[ -]out|max)(?![a-z])/i)) continue
     return null
   }
-  if (zone === 'UT2' || zone === 'UT1' || zone === 'AT') part.band = zone
-  else if (zone === 'TR' || zone === 'AN') part.zoneCap = zone
-  return part
+  if (zone === 'UT2' || zone === 'UT1' || zone === 'AT') mods.band = zone
+  else if (zone === 'TR' || zone === 'AN') mods.zoneCap = zone
+  return mods
+}
+
+const MAX_INTERVALS = 400
+
+// The text cut at each + that is not inside brackets. Null when brackets do
+// not pair up.
+function splitSets(text: string): string[] | null {
+  const out: string[] = []
+  let depth = 0
+  let note = false
+  let from = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (note) {
+      if (c === '[') return null
+      if (c === ']') note = false
+    } else if (c === '[') note = true
+    else if (c === ']') return null
+    else if (c === '(') depth++
+    else if (c === ')') {
+      if (--depth < 0) return null
+    } else if (c === '+' && depth === 0) {
+      out.push(text.slice(from, i))
+      from = i + 1
+    }
+  }
+  if (depth !== 0 || note) return null
+  out.push(text.slice(from))
+  return out
+}
+
+// Where the bracket opened at `open` closes. The text is already known to pair up.
+function closingAt(text: string, open: number): number {
+  let depth = 0
+  let note = false
+  for (let i = open; i < text.length; i++) {
+    const c = text[i]
+    if (note) note = c !== ']'
+    else if (c === '[') note = true
+    else if (c === '(') depth++
+    else if (c === ')' && --depth === 0) return i
+  }
+  return -1
+}
+
+// One set: "3 x 30' / 1' UT2 r18-20", or sets in brackets rowed as one and
+// repeated, "3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2". A rest after the
+// brackets follows each time through. A zone or rate after them is for every
+// piece inside that has none of its own.
+function parseSet(text: string): WorkoutInterval[] | null {
+  const s: Scan = { rest: text.trim() }
+  const countMatch = take(s, /^(\d{1,3})\s?x\s?/i)
+  const count = countMatch ? Number(countMatch[1]) : 1
+  if (count < 1 || count > 200) return null
+
+  let unit: WorkoutInterval[]
+  let mods: Mods | null
+  if (s.rest.startsWith('(')) {
+    const close = closingAt(s.rest, 0)
+    if (close < 0) return null
+    const inner = parseSets(s.rest.slice(1, close))
+    if (!inner) return null
+    s.rest = s.rest.slice(close + 1)
+    const rest = takeRest(s)
+    if (rest === false) return null
+    mods = takeMods(s)
+    if (!mods || mods.notes) return null
+    if (rest && rest.kind !== 'none') {
+      const last = inner[inner.length - 1]
+      if (last.rest.kind !== 'none') return null
+      last.rest = rest
+    }
+    for (const iv of inner) {
+      if (!iv.band && !iv.zoneCap) {
+        if (mods.band) iv.band = mods.band
+        if (mods.zoneCap) iv.zoneCap = mods.zoneCap
+      }
+      if (!iv.rate && mods.rate) iv.rate = mods.rate
+    }
+    unit = inner
+  } else {
+    const work = takeLength(s)
+    if (!work) return null
+    if (work.kind === 'distance' ? work.meters < 50 : work.seconds < 5) return null
+    const rest = takeRest(s)
+    if (rest === false) return null
+    mods = takeMods(s)
+    if (!mods) return null
+    const iv: WorkoutInterval = { work, rest: rest ?? { kind: 'none' } }
+    if (mods.band) iv.band = mods.band
+    if (mods.zoneCap) iv.zoneCap = mods.zoneCap
+    if (mods.rate) iv.rate = mods.rate
+    if (mods.notes) iv.notes = mods.notes
+    unit = [iv]
+  }
+  if (unit.length * count > MAX_INTERVALS) return null
+  const out: WorkoutInterval[] = []
+  for (let i = 0; i < count; i++) {
+    for (const iv of unit) {
+      out.push({ ...iv, work: { ...iv.work }, rest: { ...iv.rest }, ...(iv.rate ? { rate: { ...iv.rate } } : {}) })
+    }
+  }
+  return out
+}
+
+function parseSets(text: string): WorkoutInterval[] | null {
+  const sets = splitSets(text)
+  if (!sets) return null
+  const out: WorkoutInterval[] = []
+  for (const set of sets) {
+    const intervals = parseSet(set)
+    if (!intervals) return null
+    out.push(...intervals)
+    if (out.length > MAX_INTERVALS) return null
+  }
+  return out
 }
 
 /** The intervals a line of shorthand describes, or null when it is not one. */
 export function parseShorthand(text: string): WorkoutInterval[] | null {
   const clean = normalize(text)
   if (clean === '') return null
-  const out: WorkoutInterval[] = []
-  for (const piece of clean.split('+')) {
-    const part = parsePart(piece)
-    if (!part) return null
-    for (let i = 0; i < part.count; i++) {
-      const iv: WorkoutInterval = { work: { ...part.work }, rest: { ...part.rest } }
-      if (part.band) iv.band = part.band
-      if (part.zoneCap) iv.zoneCap = part.zoneCap
-      if (part.rate) iv.rate = { ...part.rate }
-      out.push(iv)
-    }
-    if (out.length > 400) return null
-  }
-  return out
+  return parseSets(clean)
 }
 
 /** A workout named after its own shorthand, or null when the text is not one. */
@@ -212,7 +317,7 @@ const sameRate = (a?: Rate, b?: Rate) => a?.min === b?.min && a?.max === b?.max
 /**
  * A workout written as shorthand, in characters that are easy to type. Null
  * when the workout holds something shorthand cannot say: a typed split, a
- * Redline target, a note, or a lowered Redline ceiling.
+ * Redline target, or a lowered Redline ceiling.
  */
 export function formatShorthand(workout: Pick<Workout, 'intervals' | 'maxRedline'>): string | null {
   if (typeof workout.maxRedline === 'number' && workout.maxRedline < 100) return null
@@ -224,7 +329,8 @@ export function formatShorthand(workout: Pick<Workout, 'intervals' | 'maxRedline
     const first = members[0]
     for (const iv of members) {
       if (iv.cpPercent != null || iv.effortPercent != null || iv.lockedWbalPercent != null) return null
-      if (iv.notes && iv.notes.trim() !== '') return null
+      // Pieces that differ only in their note are not one "N x" set.
+      if ((iv.notes ?? '').trim() !== (first.notes ?? '').trim()) return null
       if (!sameRate(iv.rate, first.rate)) return null
       // A group whose last rep has no rest (an older save) reads back with one.
       if (iv.rest.kind !== first.rest.kind) return null
@@ -236,6 +342,11 @@ export function formatShorthand(workout: Pick<Workout, 'intervals' | 'maxRedline
     if (zone) text += ` ${zone}`
     if (first.rate) {
       text += first.rate.min === first.rate.max ? ` r${first.rate.min}` : ` r${first.rate.min}-${first.rate.max}`
+    }
+    const note = (first.notes ?? '').replace(/\s+/g, ' ').trim()
+    if (note !== '') {
+      if (/[[\]]/.test(note)) return null
+      text += ` [${note}]`
     }
     parts.push(text)
   }
