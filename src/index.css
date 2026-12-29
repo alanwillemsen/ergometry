@@ -1775,6 +1775,93 @@ code {
 }
 .rd-restart:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
 
+/* The display in the light theme (is-pm5, set by RowingDisplay), drawn as the
+   PM5's own LCD: one grey, one ink, no colour. What colour says on the black
+   display is said by shape. The target is plain until a pace is known, framed
+   while the pace is in the zone, and in inverse video (ink block, grey
+   figures) when it is too fast. */
+.rowing-display.is-pm5 {
+  --lcd: #c2c9b8;
+  --ink: #1b1f17;
+  --ink-mid: rgba(27, 31, 23, 0.62);
+  --ink-faint: rgba(27, 31, 23, 0.16);
+  background: var(--lcd);
+  color: var(--ink);
+}
+/* A faint dot grid, as on the LCD. */
+.rowing-display.is-pm5::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(0, 0, 0, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.045) 1px, transparent 1px);
+  background-size: 3px 3px;
+}
+.is-pm5 .rd-close { color: var(--ink-mid); }
+.is-pm5 .rd-close:hover { color: var(--ink); }
+.is-pm5 .rd-enter-fs { background: transparent; color: var(--ink); border-color: var(--ink-mid); }
+.is-pm5 .rd-enter-fs:hover { background: var(--ink-faint); color: var(--ink); }
+.is-pm5 .rd-stop { border-color: var(--ink-mid); }
+.is-pm5 .rd-stop-icon { background: var(--ink-mid); }
+.is-pm5 .rd-stop:hover:not(:disabled) { border-color: var(--ink); }
+.is-pm5 .rd-stop:hover:not(:disabled) .rd-stop-icon { background: var(--ink); }
+.is-pm5 .rd-title,
+.is-pm5 .rd-target-unit,
+.is-pm5 .rd-target-next,
+.is-pm5 .rd-interval-label,
+.is-pm5 .rd-interval-sep,
+.is-pm5 .rd-interval-total,
+.is-pm5 .rd-finish-msg { color: var(--ink-mid); }
+.is-pm5 .rd-summary,
+.is-pm5 .rd-interval,
+.is-pm5 .rd-interval-cur,
+.is-pm5 .rd-time,
+.is-pm5 .rd-time-left,
+.is-pm5 .rd-target-next.rd-notes,
+.is-pm5 .rd-finish-msg.is-error { color: var(--ink); }
+/* The frame is always there, so the figures do not move when it shows. */
+.is-pm5 .rd-target-value {
+  color: var(--ink);
+  padding: 0.07em 0.12em 0.05em;
+  margin-left: -0.12em;
+  border: 1vh solid transparent;
+  border-radius: 2vh;
+}
+.is-pm5 .rd-target-value.is-rest,
+.is-pm5 .rd-target-value.is-done { color: var(--ink); }
+.is-pm5 .rd-target-value.is-on { color: var(--ink); border-color: var(--ink); }
+.is-pm5 .rd-target-value.is-over { color: var(--lcd); background: var(--ink); border-color: var(--ink); }
+.is-pm5 .rd-hr-heart,
+.is-pm5 .rd-hr-heart.is-off { color: var(--ink); }
+/* Drifting: the heart in inverse video. */
+.is-pm5 .rd-hr-trace.is-warn .rd-hr-heart {
+  color: var(--lcd);
+  background: var(--ink);
+  border-radius: 1vh;
+  padding: 0.4vh 0.8vh;
+}
+.is-pm5 .rd-hr-heart.is-off::before,
+.is-pm5 .rd-hr-heart.is-off::after { border-top-color: var(--ink); }
+.is-pm5 .rd-hr-trace polyline { stroke: var(--ink-mid); }
+/* Above the drift line the trace is heavier, where it was amber. */
+.is-pm5 .rd-hr-trace-over polyline { stroke: var(--ink); stroke-width: 1.1vh; }
+.is-pm5 .rd-hr-trace-base { stroke: var(--ink-mid); }
+.is-pm5 .rd-progress-bar { background: var(--ink-faint); }
+.is-pm5 .rd-progress-fill { background: var(--ink); }
+/* Rests are hatched: ink on grey while to come, grey on ink once taken. */
+.is-pm5 .rd-progress-rest {
+  background: repeating-linear-gradient(135deg, var(--ink-mid) 0 0.5vh, transparent 0.5vh 1.3vh);
+}
+.is-pm5 .rd-progress-rest.is-done {
+  background: repeating-linear-gradient(135deg, var(--lcd) 0 0.5vh, var(--ink) 0.5vh 1.3vh);
+}
+.is-pm5 .rd-progress-mark { background: var(--lcd); opacity: 1; }
+.is-pm5 .rd-upload { background: var(--ink); color: var(--lcd); }
+.is-pm5 .rd-restart { color: var(--ink); border-color: var(--ink-mid); }
+.is-pm5 .rd-restart:hover { background: var(--ink-faint); color: var(--ink); }
+
 .concept2-link {
   display: flex;
   flex-direction: column;

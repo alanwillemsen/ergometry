@@ -6,6 +6,7 @@ import type { Workout, WorkoutPrediction } from '../model/workouts'
 import { advanceTiming, estimateRemaining, startTiming, type TimingReport } from '../model/eta'
 import { formatSplit, formatDuration } from '../lib/time'
 import { fullscreenSupported } from '../lib/platform'
+import { isLightTheme } from '../lib/theme'
 import type { Concept2State } from '../lib/concept2State'
 
 export interface RowingDisplayProps {
@@ -73,6 +74,10 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   // Heart rate once a second on the whole-workout clock, rests included.
   const [heartRates, setHeartRates] = useState(() => conn.getHeartRates())
   const [isFullscreen, setIsFullscreen] = useState(false)
+  // In the light theme the display is drawn like the PM5's own LCD, grey with
+  // black figures and no colour; in the dark theme it is black. Read once, as
+  // the display opens.
+  const [lightSkin] = useState(isLightTheme)
   // User-initiated early end. Decouples our "show DONE" decision from the
   // PM5's workoutState so a rower whose plans changed can upload partial
   // splits without rowing the rest. Reset when telemetry resets (a new send
@@ -397,7 +402,7 @@ export function RowingDisplay({ workout, prediction, conn, concept2, maxSplits, 
   }
 
   return (
-    <div ref={rootRef} className="rowing-display">
+    <div ref={rootRef} className={`rowing-display${lightSkin ? ' is-pm5' : ''}`}>
       <button
         type="button"
         className="rd-close"
