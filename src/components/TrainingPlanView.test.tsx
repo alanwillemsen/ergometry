@@ -24,6 +24,7 @@ const sheet: PlanSheetState = {
 import { storeSwaps } from '../lib/planSwapsState'
 import { swapKey, swapOut } from '../model/planAdapt'
 import { parsePlanText, sessionLoad, type PlanSession } from '../model/plan'
+import { planPrompt } from '../model/planGuide'
 
 describe('TrainingPlanView', () => {
   const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
@@ -186,6 +187,21 @@ describe('TrainingPlanView', () => {
     expect(screen.getByText(/understood as erg workouts/)).toHaveTextContent('Read 1 day: 1 session, 1 of them')
     fireEvent.click(use)
     expect(onChange).toHaveBeenCalledWith("2027-01-12 A 60' UT2")
+  })
+
+  it('copies the plan format for an AI to write a plan from, and says where it is when it cannot', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    view('')
+    fireEvent.click(screen.getByRole('button', { name: 'Import a plan' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy instructions for an AI' }))
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument()
+    expect(writeText).toHaveBeenCalledWith(planPrompt())
+    expect(writeText.mock.calls[0][0]).toContain('Date,Block,Session')
+
+    writeText.mockRejectedValue(new Error('refused'))
+    fireEvent.click(screen.getByRole('button', { name: 'Copied' }))
+    expect(await screen.findByRole('link', { name: 'llms.txt' })).toHaveAttribute('href', '/llms.txt')
   })
 
   it("checks a week against the plan's own targets, with its bars drawn against the plan's biggest week", () => {

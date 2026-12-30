@@ -21,7 +21,19 @@
     <meta name="msapplication-config" content="/browserconfig.xml" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ergometry</title>
+    <meta
+      name="description"
+      content="Write an erg workout or a training plan once, by zone, and every rower sees it at their own target splits. Works out splits from a 2K and loads workouts onto a Concept2 PM5."
+    />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="Ergometry and its training plan format, for AI assistants" />
+    <style>
+      /* The page as text (see #root below) is for readers that run no JavaScript. */
+      .js .static-guide { display: none; }
+      .static-guide { max-width: 50rem; margin: 0 auto; padding: 1rem; }
+      .static-guide pre { white-space: pre-wrap; }
+    </style>
     <script>
+      document.documentElement.classList.add('js')
       // Apply the appearance before first paint (see src/lib/theme.ts). A new
       // browser starts Light. One that already holds the app's saved state
       // (the key in src/lib/storage.ts) had been following the device, and
@@ -39,7 +51,24 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!--
+        What a reader that runs no JavaScript gets: a search engine, a link
+        preview, or an AI assistant fetching the page to learn the format of
+        a plan. The app replaces it on starting, and a browser never shows it
+        (see .static-guide above). The text is src/model/planGuide.md, put
+        here by vite.config.ts.
+      -->
+      <main class="static-guide">
+        <h1>Ergometry</h1>
+        <p>
+          Ergometry is an app for training on the Concept2 rowing machine, and it needs JavaScript to run. What follows
+          describes the app and the format of a training plan it can import. The same text is at
+          <a href="/llms.txt">/llms.txt</a>.
+        </p>
+        <pre><code><!-- plan-guide --></code></pre>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

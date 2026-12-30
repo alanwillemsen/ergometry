@@ -41,6 +41,7 @@ import {
 } from '../model/planAdapt'
 import { PlanBuilder } from './PlanBuilder'
 import { ShorthandSheet } from './ShorthandHelp'
+import { PLAN_GUIDE_PATH, planPrompt } from '../model/planGuide'
 import type { EditableInterval } from './WorkoutBuilder'
 import { builderFromPlan, builderToRows, emptyBuilderPlan, type BuilderPlan } from '../model/planBuilder'
 import type { PlanSheetState } from '../lib/planSheetState'
@@ -926,8 +927,8 @@ function PlanSource({
               <h4>Import</h4>
               <p className="hint">
                 {planText
-                  ? 'Replace this plan with a file exported from a spreadsheet, or with rows you paste in.'
-                  : 'Bring in a plan you already have: a file exported from a spreadsheet, or rows you paste in.'}
+                  ? 'Replace this plan with a file exported from a spreadsheet, rows you paste in, or a plan an AI writes for you.'
+                  : 'Bring in a plan: a file exported from a spreadsheet, rows you paste in, or one an AI writes for you.'}
               </p>
               <div className="seg-controls">
                 <button type="button" className="select-btn" onClick={() => setImporting(true)}>
@@ -1055,6 +1056,17 @@ function ImportPlan({
   const [fileName, setFileName] = useState<string | null>(null)
   const [fileError, setFileError] = useState<string | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  // The guide to the plan format, copied for a chatbot to write a plan from.
+  const [promptCopy, setPromptCopy] = useState<'copied' | 'failed' | null>(null)
+  const copyPrompt = async () => {
+    try {
+      await navigator.clipboard.writeText(planPrompt())
+      setPromptCopy('copied')
+      setTimeout(() => setPromptCopy(null), 2000)
+    } catch {
+      setPromptCopy('failed')
+    }
+  }
 
   // Closing throws away what was typed or loaded, so it asks first. A click
   // outside the dialog does nothing: it is too easy to do by accident.
@@ -1129,6 +1141,21 @@ function ImportPlan({
             />
           </div>
           {fileError && <p className="error" role="alert">{fileError}</p>}
+          <div className="seg-controls plan-import-file">
+            <button type="button" className="select-btn" onClick={copyPrompt}>
+              {promptCopy === 'copied' ? 'Copied' : 'Copy instructions for an AI'}
+            </button>
+            <span className="hint">
+              {promptCopy === 'failed' ? (
+                <>
+                  Could not copy. The same instructions are at{' '}
+                  <a href={PLAN_GUIDE_PATH} target="_blank" rel="noreferrer">{PLAN_GUIDE_PATH.slice(1)}</a>.
+                </>
+              ) : (
+                'Paste them into a chatbot with what you want, then paste its plan below.'
+              )}
+            </span>
+          </div>
           <p className="hint plan-or">
             Or copy the rows from any spreadsheet and paste them here. Typing them by hand works too: the date, the
             block if it changes, then the session.

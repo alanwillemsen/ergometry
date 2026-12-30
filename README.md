@@ -22,6 +22,7 @@ The splits come from a critical-power model fitted to a 2K time and a tier. The 
 - **PM5 live mode**: connect a Concept2 PM5 over Web Bluetooth, load the workout onto the erg, and row to a full-screen target. The target is white when slower than target, green on pace, amber near the top of the zone and red past it.
 - **Heart-rate drift**: on long steady rows the display warns when heart rate has risen more than 5% above its level after a 15-minute warm-up at the same pace and is still climbing. The first 15 minutes of a session and the 5 minutes after each rest are left out, and the warning has to hold for 2 minutes before it shows. The summary afterwards rates the drift. Readings that jump 10 bpm or more within seconds (a wrist sensor losing lock) are flagged and not judged.
 - **Concept2 Logbook**: authorize once via OAuth, then upload finished workouts with stroke and split detail.
+- **Readable by AI assistants**: the app is drawn by JavaScript, so a fetch of its address would otherwise return an empty page. `src/model/planGuide.md` describes the app and the format of a plan it imports. The build serves it at [`/llms.txt`](https://ergometry.vercel.app/llms.txt) and writes it into `index.html`, and the Import dialog copies it as instructions to paste into a chatbot. Every example in it is read by the app's own parser in `planGuide.test.ts`.
 - **Glossary and the science**: every term and abbreviation is defined in the app, and a paper-style page covers the model and its references.
 - **Local-first**: profile and workouts live in `localStorage`. Nothing is sent anywhere except a Logbook upload you trigger.
 
@@ -112,6 +113,8 @@ src/
 │   ├── category.ts       Files a workout under a zone or Test for the list filter
 │   ├── presets.ts        Standard test and interval definitions
 │   ├── roster.ts         Squad roster parsing (Squad tab is currently switched off)
+│   ├── planGuide.md      The app and its plan format, for AI assistants: /llms.txt and the static text in index.html
+│   ├── planGuide.ts      The guide as the prompt the Import dialog copies
 │   └── cardGrouping.ts   Collapses repeated intervals into "4 × …" lines on cards
 ├── components/
 │   ├── TierInsight.tsx      CP, W′, sustainable split for the profile
