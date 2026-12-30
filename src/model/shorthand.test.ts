@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatShorthand, parseShorthand, sessionName, shortName, splitTitle, withTitle, workoutFromShorthand } from './shorthand'
+import { formatShorthand, libraryLine, parseShorthand, sessionName, shortName, splitTitle, withTitle, workoutFromShorthand } from './shorthand'
 import { STARTER_WORKOUTS } from './starters'
 import type { WorkoutInterval } from './workouts'
 
@@ -9,16 +9,16 @@ const none = { kind: 'none' as const }
 
 describe('parseShorthand', () => {
   it('reads count, work, rest, zone and rate', () => {
-    const ivs = parseShorthand("3 x 30' / 1' UT2 r18-20")
+    const ivs = parseShorthand("3 x 30' / 1'r UT2 sr18-20")
     expect(ivs).toHaveLength(3)
     expect(ivs![0]).toEqual({ work: mins(30), rest: mins(1), band: 'UT2', rate: { min: 18, max: 20 } })
   })
 
   it('reads distances written as k, m or a bare number', () => {
-    expect(parseShorthand('4 x 2k / 5\' AT r24')![0]).toEqual({
+    expect(parseShorthand('4 x 2k / 5\'r AT sr24')![0]).toEqual({
       work: dist(2000), rest: mins(5), band: 'AT', rate: { min: 24, max: 24 },
     })
-    expect(parseShorthand('8 x 250m / 2\'')![0]).toEqual({ work: dist(250), rest: mins(2) })
+    expect(parseShorthand('8 x 250m / 2\'r')![0]).toEqual({ work: dist(250), rest: mins(2) })
     expect(parseShorthand('4x2000')![0]).toEqual({ work: dist(2000), rest: none })
     expect(parseShorthand('1.5k')![0].work).toEqual(dist(1500))
   })
@@ -26,7 +26,7 @@ describe('parseShorthand', () => {
   it('accepts the signs the app itself writes', () => {
     expect(parseShorthand('3 × 30′')).toEqual(parseShorthand("3 x 30'"))
     expect(parseShorthand('8 × 250m')).toHaveLength(8)
-    expect(parseShorthand('60′ UT2 r18–20')![0].rate).toEqual({ min: 18, max: 20 })
+    expect(parseShorthand('60′ UT2 sr18–20')![0].rate).toEqual({ min: 18, max: 20 })
   })
 
   it('reads a single piece, with or without the word test', () => {
@@ -61,9 +61,9 @@ describe('parseShorthand', () => {
 
   it('treats a lower-case "at" before a zone or rate as the word', () => {
     expect(parseShorthand("3 x 20' / 3' at UT1")![0].band).toBe('UT1')
-    expect(parseShorthand('4 x 2k / 5\' at r24')![0]).toEqual({ work: dist(2000), rest: mins(5), rate: { min: 24, max: 24 } })
+    expect(parseShorthand('4 x 2k / 5\' at sr24')![0]).toEqual({ work: dist(2000), rest: mins(5), rate: { min: 24, max: 24 } })
     expect(parseShorthand("3 x 12' / 4' at")![0].band).toBe('AT')
-    expect(parseShorthand("3 x 12' / 4' @ AT @ r24")![0]).toEqual({
+    expect(parseShorthand("3 x 12' / 4' @ AT @ sr24")![0]).toEqual({
       work: mins(12), rest: mins(4), band: 'AT', rate: { min: 24, max: 24 },
     })
   })
@@ -78,7 +78,7 @@ describe('parseShorthand', () => {
   it('refuses text it does not fully understand', () => {
     for (const text of [
       '', 'Weights', 'Rest', "Water, 2 x 20' pieces", '4 x 2k hard', "3 x 30' UT2 UT1", '4 x 2k / 500m',
-      '5 x', 'x 2k', "30' r99", '2k 6k', "4 x 10' / easy", '20', '12', 'AT', "0 x 10'", '4 x 2k r24 r26',
+      '5 x', 'x 2k', "30' sr99", '2k 6k', "4 x 10' / easy", '20', '12', 'AT', "0 x 10'", '4 x 2k sr24 sr26',
     ]) {
       expect(parseShorthand(text), text).toBeNull()
     }
@@ -95,16 +95,16 @@ describe('formatShorthand', () => {
   })
 
   it('writes typable text', () => {
-    expect(formatShorthand(STARTER_WORKOUTS[0])).toBe("3 x 30' / 1' UT2")
-    expect(formatShorthand({ intervals: parseShorthand('8x250m/2\' AN r36-40')! })).toBe("8 x 250m / 2' AN r36-40")
-    expect(formatShorthand({ intervals: parseShorthand('5 x 1:30 / 45s')! })).toBe('5 x 1:30 / 0:45')
-    expect(formatShorthand({ intervals: parseShorthand("2x20'/5' UT1 + 10' AT")! })).toBe("2 x 20' / 5' UT1 + 10' AT")
+    expect(formatShorthand(STARTER_WORKOUTS[0])).toBe("3 x 30' / 1'r UT2")
+    expect(formatShorthand({ intervals: parseShorthand('8x250m/2\' AN sr36-40')! })).toBe("8 x 250m / 2'r AN sr36-40")
+    expect(formatShorthand({ intervals: parseShorthand('5 x 1:30 / 45s')! })).toBe('5 x 1:30 / 0:45r')
+    expect(formatShorthand({ intervals: parseShorthand("2x20'/5' UT1 + 10' AT")! })).toBe("2 x 20' / 5'r UT1 + 10' AT")
   })
 
   it('round-trips what it reads', () => {
     for (const text of [
-      "3 x 30' / 1' UT2 r18-20", "4 x 2k / 5' AT r24", "8 x 250m / 2'", '2k', "60' UT2 r20", '5 x 1:30 / 0:45 TR',
-      "2 x 20' / 5' UT1 + 10' AT + 4 x 500m / 2' AN r32",
+      "3 x 30' / 1'r UT2 sr18-20", "4 x 2k / 5'r AT sr24", "8 x 250m / 2'r", '2k', "60' UT2 sr20", '5 x 1:30 / 0:45r TR',
+      "2 x 20' / 5'r UT1 + 10' AT + 4 x 500m / 2'r AN sr32",
     ]) {
       expect(formatShorthand({ intervals: parseShorthand(text)! }), text).toBe(text)
     }
@@ -116,10 +116,10 @@ describe('formatShorthand', () => {
       [[{ ...base, cpPercent: 92 }], '2k 92% CP'],
       [[{ ...base, effortPercent: 80 }], '2k 80% effort'],
       [[{ ...base, lockedWbalPercent: 30 }], '2k redline 70%'],
-      [[{ ...base, band: 'AT', bandPercent: 105, rate: { min: 28, max: 28 } }], '2k 105% AT r28'],
+      [[{ ...base, band: 'AT', bandPercent: 105, rate: { min: 28, max: 28 } }], '2k 105% AT sr28'],
       [[{ ...base, notes: 'a [bracketed] note' }], '2k [a (bracketed) note]'],
-      [[{ ...base, rest: mins(1), notes: 'one' }, { ...base, rest: mins(1), notes: 'two' }], "2k / 1' [one] + 2k / 1' [two]"],
-      [[{ ...base, rest: mins(3) }, { ...base, rest: mins(3) }, base], "2 x 2k / 3' + 2k"],
+      [[{ ...base, rest: mins(1), notes: 'one' }, { ...base, rest: mins(1), notes: 'two' }], "2k / 1'r [one] + 2k / 1'r [two]"],
+      [[{ ...base, rest: mins(3) }, { ...base, rest: mins(3) }, base], "2 x 2k / 3'r + 2k"],
     ]
     for (const [intervals, text] of cases) {
       expect(formatShorthand({ intervals }), text).toBe(text)
@@ -136,18 +136,18 @@ describe('formatShorthand', () => {
 
   it('writes a ceiling on Redline last of all, and reads it back', () => {
     const intervals = parseShorthand("4 x 1k / 4'")!
-    expect(formatShorthand({ intervals, maxRedline: 80 })).toBe("4 x 1k / 4' max redline 80%")
-    expect(workoutFromShorthand("4 x 1k / 4' max redline 80%")).toMatchObject({ intervals, maxRedline: 80 })
+    expect(formatShorthand({ intervals, maxRedline: 80 })).toBe("4 x 1k / 4'r max redline 80%")
+    expect(workoutFromShorthand("4 x 1k / 4'r max redline 80%")).toMatchObject({ intervals, maxRedline: 80 })
     expect(workoutFromShorthand("4 x 1k / 4', max redline 100%")?.maxRedline).toBeUndefined()
-    expect(formatShorthand({ intervals, maxRedline: 100 })).toBe("4 x 1k / 4'")
+    expect(formatShorthand({ intervals, maxRedline: 100 })).toBe("4 x 1k / 4'r")
   })
 
   it('writes a run of pieces that repeats once, in brackets', () => {
     for (const text of [
-      "3 x (4' UT1 r22 + 4' AT r26 + 2' TR r30) / 4'",
-      "3 x (2 x (2' 96% AT r24 + 2' 104% AT r28) + 2' 96% AT r24) / 4'",
-      "3 x (3 x (5' UT2 r18 + 3' UT2 r20 + 2' UT2 r22)) / 1'",
-      "2 x (500m / 2' TR r30 + 1k / 2' TR r30 + 500m TR r30) / 3' + 10' UT2",
+      "3 x (4' UT1 sr22 + 4' AT sr26 + 2' TR sr30) / 4'r",
+      "3 x (2 x (2' 96% AT sr24 + 2' 104% AT sr28) + 2' 96% AT sr24) / 4'r",
+      "3 x (3 x (5' UT2 sr18 + 3' UT2 sr20 + 2' UT2 sr22)) / 1'r",
+      "2 x (500m / 2'r TR sr30 + 1k / 2'r TR sr30 + 500m TR sr30) / 3'r + 10' UT2",
     ]) {
       expect(formatShorthand({ intervals: parseShorthand(text)! }), text).toBe(text)
     }
@@ -162,7 +162,7 @@ describe('formatShorthand', () => {
 
 describe('a heading before the workout', () => {
   it('names the workout and leaves the intervals as they are', () => {
-    const body = "3 x (2 x (2' 96% AT r24 + 2' 104% AT r28) + 2' 96% AT r24) / 4'"
+    const body = "3 x (2 x (2' 96% AT sr24 + 2' 104% AT sr28) + 2' 96% AT sr24) / 4'r"
     const w = workoutFromShorthand(`Threshold castle: ${body}`)!
     expect(w.name).toBe('Threshold castle')
     expect(w.intervals).toEqual(parseShorthand(body))
@@ -176,14 +176,14 @@ describe('a heading before the workout', () => {
   it('is not read into text that is not a workout, or out of a workout without one', () => {
     expect(workoutFromShorthand("Water: 2 x 20' pieces")).toBeNull()
     expect(splitTitle("Water: 2 x 20' pieces")).toEqual({ title: null, body: "Water: 2 x 20' pieces" })
-    expect(splitTitle("5 x 5:00 / 5:00 TR")).toEqual({ title: null, body: '5 x 5:00 / 5:00 TR' })
-    expect(parseShorthand("2' UT2 r18 [focus: legs]")).toHaveLength(1)
+    expect(splitTitle("5 x 5:00 / 5:00r TR")).toEqual({ title: null, body: '5 x 5:00 / 5:00r TR' })
+    expect(parseShorthand("2' UT2 sr18 [focus: legs]")).toHaveLength(1)
   })
 })
 
 describe('sets in brackets and notes', () => {
   it('repeats the sets in brackets, with the rest after each time through', () => {
-    const ivs = parseShorthand("3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2")!
+    const ivs = parseShorthand("3 x (5' sr18 + 3' sr20 + 2' sr22) / 1' UT2")!
     expect(ivs).toHaveLength(9)
     expect(ivs[0]).toEqual({ work: mins(5), rest: none, band: 'UT2', rate: { min: 18, max: 18 } })
     expect(ivs[2]).toEqual({ work: mins(2), rest: mins(1), band: 'UT2', rate: { min: 22, max: 22 } })
@@ -192,13 +192,13 @@ describe('sets in brackets and notes', () => {
   })
 
   it('gives the zone and rate after the brackets to pieces with none of their own', () => {
-    const ivs = parseShorthand("(10' + 2' r18 + 5' AT r24) UT2 r18-20")!
+    const ivs = parseShorthand("(10' + 2' sr18 + 5' AT sr24) UT2 sr18-20")!
     expect(ivs.map((iv) => iv.band)).toEqual(['UT2', 'UT2', 'AT'])
     expect(ivs.map((iv) => iv.rate)).toEqual([{ min: 18, max: 20 }, { min: 18, max: 18 }, { min: 24, max: 24 }])
   })
 
   it('reads brackets inside brackets and beside other sets', () => {
-    const ivs = parseShorthand("2 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2 + 15' UT1 r20-22")!
+    const ivs = parseShorthand("2 x (2 x (5' sr18 + 3' sr20 + 2' sr22) + 5' sr18) / 1' UT2 + 15' UT1 sr20-22")!
     expect(ivs).toHaveLength(15)
     expect(ivs.reduce((sum, iv) => sum + (iv.work.kind === 'duration' ? iv.work.seconds : 0), 0)).toBe(65 * 60)
     expect(ivs.filter((iv) => iv.rest.kind !== 'none')).toHaveLength(2)
@@ -207,7 +207,7 @@ describe('sets in brackets and notes', () => {
   })
 
   it('reads a note in square brackets, whatever is written in it', () => {
-    expect(parseShorthand("2' UT2 r18 [legs only]")).toEqual([
+    expect(parseShorthand("2' UT2 sr18 [legs only]")).toEqual([
       { work: mins(2), rest: none, band: 'UT2', rate: { min: 18, max: 18 }, notes: 'legs only' },
     ])
     expect(parseShorthand("2' / 1' [eyes closed, 10 strokes at a time + (relax)] UT2")![0]).toEqual({
@@ -217,14 +217,14 @@ describe('sets in brackets and notes', () => {
   })
 
   it('writes a note back and reads it the same', () => {
-    for (const text of ["10' UT2 r18-20 + 2' UT2 r18 [legs only] + 8' / 1' UT2 r18-20", "2k [negative split]"]) {
+    for (const text of ["10' UT2 sr18-20 + 2' UT2 sr18 [legs only] + 8' / 1'r UT2 sr18-20", "2k [negative split]"]) {
       expect(formatShorthand({ intervals: parseShorthand(text)! }), text).toBe(text)
     }
   })
 
   it('is not a workout when the brackets do not make sense', () => {
     for (const text of [
-      "3 x (5' r18 + 3' r20", "5' r18) UT2", "()", "3 x () UT2", "2' UT2 [legs only", "2' UT2 []", "2' UT2 [a] [b]",
+      "3 x (5' sr18 + 3' sr20", "5' sr18) UT2", "()", "3 x () UT2", "2' UT2 [legs only", "2' UT2 []", "2' UT2 [a] [b]",
       "(5' + 3') [note] UT2", "(5' + 3' / 1') / 2' UT2", "(5' UT2 + 3') UT2 AT", "300 x (5' + 3') UT2",
     ]) {
       expect(parseShorthand(text), text).toBeNull()
@@ -232,9 +232,31 @@ describe('sets in brackets and notes', () => {
   })
 })
 
+describe('r is rest and sr is stroke rate', () => {
+  it('does not read a bare r as a rate', () => {
+    for (const text of ["60' UT2 r18-20", "4 x 2k / 5'r AT r24", "4 x 2k / 5' at r24", "3 x (5' r18 + 3' r20) / 1'r UT2", '2k R24']) {
+      expect(parseShorthand(text), text).toBeNull()
+    }
+  })
+
+  it('reads a rate written sr, rate, s/r or spm', () => {
+    const rate = { min: 24, max: 26 }
+    for (const text of ['2k sr24-26', '2k SR 24-26', '2k rate 24-26', '2k s/r 24-26', '2k 24-26 spm', '2k @ sr24-26']) {
+      expect(parseShorthand(text), text).toEqual([{ work: dist(2000), rest: none, rate }])
+    }
+  })
+
+  it('reads a rest with the r or the slash left out', () => {
+    const written = parseShorthand("4 x 2k / 5'r AT sr24")
+    for (const text of ["4 x 2k / 5' AT sr24", "4 x 2k 5'r AT sr24", "4x2k/5r AT sr24", "4 x 2k / 5' rest AT sr24", "4 x 2k w/ 5:00 AT sr24"]) {
+      expect(parseShorthand(text), text).toEqual(written)
+    }
+  })
+})
+
 describe('workoutFromShorthand', () => {
   it('names the workout after the text', () => {
-    expect(workoutFromShorthand("  4 x 2k  / 5' AT ")?.name).toBe("4 x 2k / 5' AT")
+    expect(workoutFromShorthand("  4 x 2k  / 5'r AT ")?.name).toBe("4 x 2k / 5'r AT")
     expect(workoutFromShorthand('Weights')).toBeNull()
   })
 })
@@ -244,14 +266,14 @@ describe('a short name for a long line', () => {
 
   it('names a line of drills or rate steps by its pieces', () => {
     const drills =
-      "(10' + 2' r18 [pause at body over] + 3' / 1' + 10' + 2' r18 [legs only] + 3' / 1' + " +
-      "10' + 2' r18 [feet out] + 3') UT2 r18-20"
+      "(10' + 2' sr18 [pause at body over] + 3' / 1' + 10' + 2' sr18 [legs only] + 3' / 1' + " +
+      "10' + 2' sr18 [feet out] + 3') UT2 sr18-20"
     expect(name(drills)).toBe("3 x 15' UT2 with drills")
-    expect(name("6 x (5' r18 + 3' r20 + 2' r22 + 5' r18) / 1' UT2")).toBe("6 x 15' UT2 rate steps")
+    expect(name("6 x (5' sr18 + 3' sr20 + 2' sr22 + 5' sr18) / 1' UT2")).toBe("6 x 15' UT2 rate steps")
     // With no rest in it the whole row is one piece.
-    expect(name("6 x (5' r18 + 3' r20 + 2' r22) UT2")).toBe("60' UT2 rate steps")
+    expect(name("6 x (5' sr18 + 3' sr20 + 2' sr22) UT2")).toBe("60' UT2 rate steps")
     // Steps of pace within a zone, with plain rowing either side.
-    expect(name("10' UT2 + 3 x (2' 96% AT r24 + 2' 104% AT r28 + 2' 96% AT r24) / 4' + 10' UT2")).toBe(
+    expect(name("10' UT2 + 3 x (2' 96% AT sr24 + 2' 104% AT sr28 + 2' 96% AT sr24) / 4' + 10' UT2")).toBe(
       "10' UT2 + 3 x 6' AT steps + 10' UT2",
     )
     // The session is named for the rower, and the line is still what is rowed.
@@ -262,12 +284,12 @@ describe('a short name for a long line', () => {
 
   it('leaves a plain line as its own name', () => {
     for (const plain of [
-      "3 x 20' / 5' UT1 r20-22 + 4 x 2' / 2' TR r28-30",
-      "5 x 3k / 1' UT2 r18-20",
+      "3 x 20' / 5'r UT1 sr20-22 + 4 x 2' / 2'r TR sr28-30",
+      "5 x 3k / 1'r UT2 sr18-20",
       // Zones that change with no rest between them are not steps.
       "10' UT2 + 20' UT1 + 10' UT2",
       // A note on a whole piece is not a drill within one.
-      "3 x 20' / 5' UT1 [negative split]",
+      "3 x 20' / 5'r UT1 [negative split]",
       '2K',
     ]) {
       expect(name(plain), plain).toBe(plain)
@@ -277,20 +299,39 @@ describe('a short name for a long line', () => {
 
   it('falls back to the zones when the pieces do not make a short name', () => {
     // Time and distance in one piece have no single length.
-    expect(name("(10' + 500m r18 [legs only] + 3') UT2 r18-20")).toBe('UT2 with drills')
+    expect(name("(10' + 500m sr18 [legs only] + 3') UT2 sr18-20")).toBe('UT2 with drills')
     expect(
-      name("20' UT2 r18-20 + 3 x 10' / 4' AT r24-26 + 4 x 250m / 1' AN r34-36 + 6 x 1' / 1' TR r30 + 10' UT2 r18"),
+      name("20' UT2 sr18-20 + 3 x 10' / 4' AT sr24-26 + 4 x 250m / 1' AN sr34-36 + 6 x 1' / 1' TR sr30 + 10' UT2 sr18"),
     ).toBe('UT2 + AT + AN + TR')
     expect(name("8 x 500m / 2' + 4 x 250m / 1' + 2 x 1k / 5' + 6 x 100m / 1' + 3 x 750m / 3' + 1k + 2 x 300m / 1'")).toBe('Best effort')
   })
 
   it('names a long plain line by its pieces, with the rests and rates left out', () => {
-    expect(name("8 x 500m / 2' r30-32 + 4 x 250m / 1' r34-36 + 2 x 1k / 5' r28-30 + 6 x 100m / 1' r40")).toBe(
+    expect(name("8 x 500m / 2' sr30-32 + 4 x 250m / 1' sr34-36 + 2 x 1k / 5' sr28-30 + 6 x 100m / 1' sr40")).toBe(
       '8 x 500m + 4 x 250m + 2 x 1k + 6 x 100m',
     )
   })
 
   it('gives way to a heading', () => {
-    expect(name("Easy hour: 6 x (5' r18 + 3' r20 + 2' r22) UT2")).toBe('Easy hour')
+    expect(name("Easy hour: 6 x (5' sr18 + 3' sr20 + 2' sr22) UT2")).toBe('Easy hour')
+  })
+})
+
+describe('a saved workout as a line of a plan', () => {
+  const intervals = parseShorthand("3 x 30' / 1'r UT2")!
+
+  it('goes under its name', () => {
+    expect(libraryLine({ name: 'Long steady', intervals })).toBe("Long steady: 3 x 30' / 1'r UT2")
+    expect(libraryLine({ name: 'Sharp 500s', intervals: parseShorthand("6 x 500m / 3'r")!, maxRedline: 80 })).toBe(
+      "Sharp 500s: 6 x 500m / 3'r max redline 80%",
+    )
+    expect(sessionName(libraryLine({ name: 'Long steady', intervals })!)).toBe('Long steady')
+  })
+
+  it('leaves the name off when it says no more than the line', () => {
+    for (const name of ['3 × 30′', '2K', 'New workout', 'Custom workout', '  ']) {
+      expect(libraryLine({ name, intervals }), name).toBe("3 x 30' / 1'r UT2")
+    }
+    expect(libraryLine({ name: 'Nothing', intervals: [] })).toBeNull()
   })
 })

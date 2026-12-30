@@ -51,8 +51,8 @@ function groupHeading(g: IntervalGroup): { main: string; sub: string } {
           : 'auto'
   const rate = iv.rate
     ? iv.rate.min === iv.rate.max
-      ? ` · r${iv.rate.min}`
-      : ` · r${iv.rate.min}-${iv.rate.max}`
+      ? ` · sr${iv.rate.min}`
+      : ` · sr${iv.rate.min}-${iv.rate.max}`
     : ''
   return { main: `${g.count > 1 ? `${g.count} × ` : ''}${work}${rest}`, sub: `${target}${rate}` }
 }

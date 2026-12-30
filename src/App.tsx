@@ -32,8 +32,7 @@ import { savedSwaps } from './lib/planSwapsState'
 import { SessionAlternatives } from './components/SessionAlternatives'
 import { usePlanSheet } from './lib/planSheetState'
 import { parseSheetUrl, readSheetHash, sheetWebUrl } from './lib/planSheet'
-import { formatShorthand } from './model/shorthand'
-import { BlockTargets, type BlockTargetInputs } from './components/BlockTargets'
+import { libraryLine } from './model/shorthand'
 import { DEFAULT_RACE_RATE, RACE_RATE_MAX, RACE_RATE_MIN, parseRaceRate } from './model/strokeRate'
 import { PHASE_LABEL, resolvePhaseTargets } from './model/review'
 import { STARTER_ID_PREFIX, STARTER_WORKOUTS } from './model/starters'
@@ -86,7 +85,7 @@ type ViewState =
   | { kind: 'edit'; id: string }
   | { kind: 'view-saved'; id: string }
   // A session of the training plan: looked at and rowed, not edited.
-  | { kind: 'view-plan'; name: string; intervals: EditableInterval[]; maxRedline?: number; date: string; index: number }
+  | { kind: 'view-plan'; name: string; text: string; intervals: EditableInterval[]; maxRedline?: number; date: string; index: number }
   | null
 
 function routeFromPath(pathname: string): Route | null {
@@ -356,24 +355,22 @@ function App() {
   // Workouts state
   const [savedWorkouts, setSavedWorkouts] = useState<SavedWorkout[]>(init.savedWorkouts)
   const [zones, setZones] = useState(init.zones)
-  const [blockTargets, setBlockTargets] = useState<BlockTargetInputs | null>(() => {
-    const t = loadState()?.blockTargets
-    return t && typeof t === 'object' ? (t as BlockTargetInputs) : null
-  })
-  const phaseTargets = useMemo(() => resolvePhaseTargets(blockTargets), [blockTargets])
   // The training plan, kept as the pasted spreadsheet rows and read afresh each time.
   const [planText, setPlanText] = useState<string>(() => {
     const t = loadState()?.planText
     return typeof t === 'string' ? t : ''
   })
+  // What each training block aims for, which the Logbook compares rowing with:
+  // the plan's own targets, or the starting values when it sets none or there is no plan.
+  const phaseTargets = useMemo(() => resolvePhaseTargets(parsePlanText(planText).plan.targets), [planText])
   // A followed Google Sheet replaces the plan's rows each time it is read.
   const planSheet = usePlanSheet(setPlanText)
-  // Saved workouts that shorthand can express, offered when building a plan.
+  // Saved workouts as lines of a plan, each under its name, offered when building or changing one.
   const planLibrary = useMemo(() => {
     const out: string[] = []
     for (const sw of savedWorkouts) {
       const w = buildWorkoutFromIntervals(sw.name, readWorkoutIntervals(sw) as EditableInterval[], sw.maxRedline)
-      const text = w && formatShorthand(w)
+      const text = w && libraryLine(w)
       if (text) out.push(text)
     }
     return out
@@ -667,7 +664,6 @@ function App() {
       savedWorkouts,
       starterSeeded: true,
       zones,
-      blockTargets: blockTargets ?? undefined,
       planText: planText || undefined,
       roster,
       rosterDefaultTier,
@@ -675,7 +671,7 @@ function App() {
     })
   }, [
     twoKInput, testMeters, testInput, tier, customRecoveryAlpha, estimateTier, customPeakPowerInput, sixKInput, raceRateInput, savedWorkouts,
-    roster, rosterDefaultTier, squadWorkoutId, zones, blockTargets, planText,
+    roster, rosterDefaultTier, squadWorkoutId, zones, planText,
   ])
 
   // Derived profile
@@ -945,7 +941,7 @@ function App() {
 
   // The day of the plan session last opened, for the calendar to come back to.
   const [planDate, setPlanDate] = useState<string | undefined>(undefined)
-  // The dialog of similar and alternate workouts for the plan session that is open.
+  // The dialog for changing the plan session that is open: similar workouts, the rower's own edit, an easy day.
   const [alternativesOpen, setAlternativesOpen] = useState(false)
   const handleOpenPlanSession = (session: PlanSession, at: { date: string; index: number }) => {
     if (!session.workout) return
@@ -956,6 +952,7 @@ function App() {
       kind: 'view-plan',
       // A session with a heading is named by it.
       name: session.workout.name,
+      text: session.text,
       intervals: workoutToEditableIntervals(session.workout),
       maxRedline: session.workout.maxRedline,
       ...at,
@@ -995,7 +992,8 @@ function App() {
       return (
         <>
         <WorkoutView
-          key={`plan-${view.date}-${view.index}-${name}`}
+          // By the session as written, not its name: an edit can keep the heading and change the workout under it.
+          key={`plan-${view.date}-${view.index}-${view.text}`}
           mode="view-preset"
           fit={fit}
           raceRate={raceRate}
@@ -1491,9 +1489,6 @@ function App() {
                 <span> a demonstration, not a setting.</span>
               </p>
             </ProfileSection>
-            <ProfileSection title="Training block targets" note="the zone mix a plan aims for">
-              <BlockTargets targets={blockTargets} onChange={setBlockTargets} />
-            </ProfileSection>
           </div>
 
           <h3 className="profile-heading">Settings</h3>
@@ -1544,7 +1539,7 @@ function App() {
         <section className="panel">
           <h2>Training plan</h2>
           <p className="panel-intro">
-            Your coach's plan as a calendar, with your own target splits for each erg session. Tap a session to open it and load it onto the erg, or to pick a similar or alternate workout in its place.
+            Your coach's plan as a calendar, with your own target splits for each erg session. Tap a session to open it and load it onto the erg, or to change it.
           </p>
           <TrainingPlanView
             fit={fit}
@@ -1552,7 +1547,9 @@ function App() {
             onPlanTextChange={setPlanText}
             sheet={planSheet}
             library={planLibrary}
-            targets={phaseTargets}
+            onSaveWorkout={(name, intervals, maxRedline) =>
+              setSavedWorkouts((prev) => [{ id: generateId(), name, intervals, maxRedline }, ...prev])
+            }
             testProfile={{
               fromTests: isCustom,
               tierLabel: TIER_DEFS[isCustom ? estimateTier : (tier as NamedTier)].label,

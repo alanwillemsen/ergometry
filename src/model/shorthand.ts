@@ -1,28 +1,32 @@
-import { intervalRate, parseRate, type Band, type Rep, type Rest, type Workout, type WorkoutInterval } from './workouts'
+import { NEW_WORKOUT_NAME, UNNAMED_WORKOUT_NAME, intervalRate, parseRate, type Band, type Rep, type Rest, type Workout, type WorkoutInterval } from './workouts'
 
 // Workout shorthand: one line of text a coach can type into a spreadsheet
 // cell, read into a full workout.
 //
-//   3 x 30' / 1' UT2 r18-20     3 × 30 min, 1 min rest, UT2, rate 18 to 20
-//   4 x 2k / 5' AT r24          4 × 2000 m, 5 min rest, AT, rate 24
-//   8 x 250m / 2'               no zone: Best effort
+//   3 x 30' / 1'r UT2 sr18-20   3 × 30 min, 1 min rest, UT2, stroke rate 18 to 20
+//   4 x 2k / 5'r AT sr24        4 × 2000 m, 5 min rest, AT, stroke rate 24
+//   8 x 250m / 2'r              no zone: Best effort
 //   5 x 5:00 / 5:00r            times may be written m:ss
-//   2 x 20' / 5' UT1 + 10' AT   sets joined with +
-//   3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2
+//   2 x 20' / 5'r UT1 + 10' AT  sets joined with +
+//   3 x (5' sr18 + 3' sr20 + 2' sr22) / 1'r UT2
 //                               sets in brackets, rowed as one and repeated
-//   2' UT2 r18 [legs only]      a note for the rower in square brackets
+//   2' UT2 sr18 [legs only]     a note for the rower in square brackets
 //   2K   or   6K test           a single piece
+//
+// A slash parts the work from the rest after it. r is rest and nothing else:
+// a rest ends in it ("5'r"), and a stroke rate is written sr ("sr24"), so the
+// two cannot be mistaken for each other.
 //
 // Every pace target a workout can hold has a spelling, so any workout built
 // in the app can be written as a line of text and read back:
 //   2' 95% AT + 2' 105% AT      a share of a zone's target power (UT2, UT1 or AT)
 //   20' 92% CP                  a share of critical power
 //   3' 80% effort               a share of the way from critical power to all-out for the piece
-//   4 x 1k / 4' redline 70%     Redline (reserve used) at the end of the piece
+//   4 x 1k / 4'r redline 70%    Redline (reserve used) at the end of the piece
 //   ... max redline 80%         last of all: a ceiling on Redline for the whole workout
 //
 // A long line can be given a short heading, which is what the rower sees:
-//   Threshold castle: 3 x (2' 96% AT r24 + 2' 104% AT r28) / 4'
+//   Threshold castle: 3 x (2' 96% AT sr24 + 2' 104% AT sr28) / 4'r
 // The heading is whatever comes before the first colon followed by a space.
 // A long line with no heading is named by its pieces instead (see shortName).
 //
@@ -81,10 +85,11 @@ function takeLength(s: Scan): Rep | null {
 
 const REST_WORD = /^\s?(?:rest|recovery|rec|off|r)(?![a-z\d])/i
 
-// The rest after a work length. Written after a slash ("/ 5'"), after "w/" or
-// "with", or with nothing in front when it ends in r or rest ("5'r"). A bare
-// number is minutes up to 10 and seconds above that, the way "/5r" and "/90r"
-// are meant. `false` means there is something here that is not a rest.
+// The rest after a work length. The app writes it after a slash and ending in
+// r ("/ 5'r"). A coach may leave either out: after a slash, "w/" or "with" it
+// needs no r ("/ 5'"), and ending in r or rest it needs no slash ("5'r"). A
+// bare number is minutes up to 10 and seconds above that, the way "/5r" and
+// "/90r" are meant. `false` means there is something here that is not a rest.
 function takeRest(s: Scan): Rest | null | false {
   const before = s.rest
   take(s, /^\s+/)
@@ -153,10 +158,11 @@ function takeMods(s: Scan): Mods | null {
   for (;;) {
     take(s, /^[\s,]+/)
     if (s.rest === '') break
-    // "@ UT2", "@ r24": the sign adds nothing.
+    // "@ UT2", "@ sr24": the sign adds nothing.
     take(s, /^@\s?/)
 
-    let m = take(s, /^(?:rate|s\/r|sr|r)\s?(\d{2})(?:\s?-\s?(\d{2}))?(?![\d.:a-z])/i)
+    // "sr18-20". A bare r is not a rate: r is rest.
+    let m = take(s, /^(?:rate|s\/r|sr)\s?(\d{2})(?:\s?-\s?(\d{2}))?(?![\d.:a-z])/i)
     if (!m) m = take(s, /^(\d{2})(?:\s?-\s?(\d{2}))?\s?spm(?![a-z])/i)
     if (m) {
       const rate = rateOf(m[1], m[2])
@@ -203,7 +209,7 @@ function takeMods(s: Scan): Mods | null {
       // A lower-case "at" before another zone or a rate is the word, not the zone.
       if (m[1] === 'at') {
         const after = s.rest.slice(2).trimStart()
-        if (ZONE_RE.test(after) || /^(?:rate|s\/r|sr|r)\s?\d{2}/i.test(after) || /^\d{2}(?:\s?-\s?\d{2})?\s?spm/i.test(after)) {
+        if (ZONE_RE.test(after) || /^(?:rate|s\/r|sr)\s?\d{2}/i.test(after) || /^\d{2}(?:\s?-\s?\d{2})?\s?spm/i.test(after)) {
           s.rest = after
           continue
         }
@@ -266,8 +272,8 @@ function closingAt(text: string, open: number): number {
   return -1
 }
 
-// One set: "3 x 30' / 1' UT2 r18-20", or sets in brackets rowed as one and
-// repeated, "3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2". A rest after the
+// One set: "3 x 30' / 1'r UT2 sr18-20", or sets in brackets rowed as one and
+// repeated, "3 x (5' sr18 + 3' sr20 + 2' sr22) / 1'r UT2". A rest after the
 // brackets follows each time through. A zone or rate after them is for every
 // piece inside that has none of its own.
 function parseSet(text: string): WorkoutInterval[] | null {
@@ -395,7 +401,7 @@ export function withTitle(title: string, shorthand: string): string {
 }
 
 // ── A short name for a long line ────────────────────────────────────────────
-// A plain line is its own best name: "3 x 20' / 5' UT1 r20-22". A line that
+// A plain line is its own best name: "3 x 20' / 5'r UT1 sr20-22". A line that
 // breaks its pieces into steps of rate, drills or a pyramid can run to
 // hundreds of characters, and nobody reads that as a title. Such a line is
 // named by its pieces and what is done within them: "5 x 15' UT2 with drills".
@@ -524,7 +530,7 @@ function pieceOf(iv: WorkoutInterval): Piece {
   let tail = ''
   const target = targetText(iv)
   if (target) tail += ` ${target}`
-  if (iv.rate) tail += iv.rate.min === iv.rate.max ? ` r${iv.rate.min}` : ` r${iv.rate.min}-${iv.rate.max}`
+  if (iv.rate) tail += iv.rate.min === iv.rate.max ? ` sr${iv.rate.min}` : ` sr${iv.rate.min}-${iv.rate.max}`
   // A note is closed by a square bracket, so one inside it is written round.
   const note = (iv.notes ?? '').replace(/\s+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').trim()
   if (note !== '') tail += ` [${note}]`
@@ -532,10 +538,12 @@ function pieceOf(iv: WorkoutInterval): Piece {
 }
 
 const samePiece = (a: Piece, b: Piece) => a.head === b.head && a.rest === b.rest && a.tail === b.tail
-const writePiece = (p: Piece) => `${p.head}${p.rest ? ` / ${p.rest}` : ''}${p.tail}`
+// A rest ends in r, so it cannot be taken for anything else: "/ 5'r".
+const restText = (rest: string) => (rest ? ` / ${rest}r` : '')
+const writePiece = (p: Piece) => `${p.head}${restText(p.rest)}${p.tail}`
 
 // Pieces joined with +. A run that repeats is written once and counted:
-// "4 x 2k / 5' AT" for one piece, brackets for several.
+// "4 x 2k / 5'r AT" for one piece, brackets for several.
 function fold(pieces: Piece[]): string {
   const out: string[] = []
   for (let i = 0; i < pieces.length; ) {
@@ -555,7 +563,7 @@ function fold(pieces: Piece[]): string {
       // The rest after the last piece of the run is the rest after the brackets.
       const last = pieces[i + size - 1]
       const inner = fold([...pieces.slice(i, i + size - 1), { ...last, rest: '' }])
-      out.push(`${times} x (${inner})${last.rest ? ` / ${last.rest}` : ''}`)
+      out.push(`${times} x (${inner})${restText(last.rest)}`)
     }
     i += size * times
   }
@@ -572,4 +580,19 @@ export function formatShorthand(workout: Pick<Workout, 'intervals' | 'maxRedline
   const text = fold(workout.intervals.map(pieceOf))
   const max = workout.maxRedline
   return typeof max === 'number' && max < 100 ? `${text} max redline ${Math.round(Math.max(0, max))}%` : text
+}
+
+/**
+ * A saved workout as a line a plan can hold: its shorthand under its name, so
+ * the plan shows the name and keeps the whole workout. The name is left off
+ * when it says no more than the line would: when it is itself a workout
+ * ("3 × 30′", "2K"), or was never given. Null when the workout has no
+ * intervals.
+ */
+export function libraryLine(workout: Pick<Workout, 'name' | 'intervals' | 'maxRedline'>): string | null {
+  const line = formatShorthand(workout)
+  if (!line) return null
+  const name = workout.name.replace(/\s+/g, ' ').trim()
+  const plain = name === '' || name === NEW_WORKOUT_NAME || name === UNNAMED_WORKOUT_NAME || parseShorthand(name) !== null
+  return plain ? line : withTitle(name, line)
 }

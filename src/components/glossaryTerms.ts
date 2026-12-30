@@ -48,9 +48,9 @@ export const GLOSSARY: { title: string; terms: GlossaryTerm[] }[] = [
     terms: [
       { term: '3 × 30′', text: 'Three intervals of 30 minutes. ′ means minutes and ″ means seconds.' },
       { term: '@ 2:18.5', text: 'At a split of 2:18.5 per 500 m.' },
-      { term: '4:00r', text: 'Four minutes of rest after the interval.' },
+      { term: '/ 4:00r', text: 'Four minutes of rest after each interval. The slash parts the work from the rest, and r marks the rest: 4 × 2k / 5′r is four 2000 m pieces with five minutes of rest after each.' },
       { term: '96% AT', text: 'A percentage before a zone is of that zone\'s target power: 96% AT is a little slower than your AT split and 104% AT a little faster. The AT zone reaches 5% of that power either side.' },
-      { term: 'r20', text: 'Stroke rate 20 strokes per minute. r18-20 is a range. A rate never changes a target split: every split assumes your own choice of rate, drive length and drag factor.' },
+      { term: 'sr20', text: 'Stroke rate 20 strokes per minute. sr18-20 is a range. A rate never changes a target split: every split assumes your own choice of rate, drive length and drag factor.' },
       { term: 'Heavy stroke', text: 'A prescribed rate so low that each stroke must do more than 120% of the work of your 2K race stroke to hold the split. When it would take more force than one all-out stroke has, even at full reach, the note says so instead.' },
     ],
   },

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TRAINING_ZONES, type FittedProfile, type TrainingZone } from '../model/pacing'
-import { PHASE_LABEL, type PhaseTargets } from '../model/review'
+import { PHASE_LABEL, resolvePhaseTargets, resolvePhaseVolumes } from '../model/review'
 import {
   addDays,
+  barPercent,
   parseTable,
   hoursMinutes,
+  kilometres,
   zoneShares,
   localDate,
   mondayOf,
@@ -21,7 +23,7 @@ import {
   type SessionLoad,
 } from '../model/plan'
 import { formatSplit, sessionLength } from '../lib/time'
-import { sessionName, splitTitle } from '../model/shorthand'
+import { splitTitle } from '../model/shorthand'
 import { savedSwaps, storeSwaps } from '../lib/planSwapsState'
 import { BlockName } from './BlockName'
 import { TestResultPrompt, type TestProfile } from './TestResultPrompt'
@@ -29,6 +31,7 @@ import { useLoggedResults } from '../lib/loggedResultsState'
 import { groupSessions } from '../model/review'
 import {
   applySwaps,
+  changedNames,
   swapKey,
   undoSwap,
   weekProgress,
@@ -37,6 +40,8 @@ import {
   type WeekProgress,
 } from '../model/planAdapt'
 import { PlanBuilder } from './PlanBuilder'
+import { ShorthandSheet } from './ShorthandHelp'
+import type { EditableInterval } from './WorkoutBuilder'
 import { builderFromPlan, builderToRows, emptyBuilderPlan, type BuilderPlan } from '../model/planBuilder'
 import type { PlanSheetState } from '../lib/planSheetState'
 import { appPlanLink, parseSheetUrl, sheetWebUrl } from '../lib/planSheet'
@@ -49,9 +54,10 @@ export interface TrainingPlanViewProps {
   onPlanTextChange: (text: string) => void
   /** The Google Sheet the plan is read from, if one is being followed. */
   sheet: PlanSheetState
-  /** The rower's saved workouts as shorthand, offered in the plan builder. */
+  /** The rower's saved workouts as lines of a plan, offered in the plan builder. */
   library?: string[]
-  targets: PhaseTargets
+  /** Keep a workout built in the plan builder in the library as well. Left out = not offered. */
+  onSaveWorkout?: (name: string, intervals: EditableInterval[], maxRedline: number) => void
   /** The profile, for taking the result of a planned test. Left out = no prompt. */
   testProfile?: TestProfile
   /** True when the Concept2 Logbook can be read, to look a test's time up. */
@@ -108,17 +114,29 @@ function openingDate(plan: { days: PlanDay[] }, today: string): string {
   return planned.find((d) => d.date > today)?.date ?? today
 }
 
-const km = (meters: number) => `${(meters / 1000).toFixed(meters >= 9950 ? 0 : 1)} km`
+const km = kilometres
 
 const dayLong = (iso: string) =>
   localDate(iso).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
 const dayShort = (iso: string) => localDate(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 const weekday = (iso: string) => localDate(iso).toLocaleDateString(undefined, { weekday: 'short' })
 
-export function ShareBar({ shares, label }: { shares: Record<TrainingZone, number>; label: string }) {
+/**
+ * Shares of rowing time as a bar. With `size`, a percentage, the bar takes
+ * that much of the width and the rest is left empty, so that the bars of a
+ * small week and a big one show their volume as well as their mix. `of` says
+ * what the size is a percentage of. Left out, the bar is the full width.
+ */
+export function ShareBar({ shares, label, size, of }: { shares: Record<TrainingZone, number>; label: string; size?: number; of?: string }) {
   const parts = TRAINING_ZONES.filter((z) => shares[z] > 0)
-  return (
-    <div className="review-bar" role="img" aria-label={`${label}: ${parts.map((z) => `${z} ${shares[z]}%`).join(', ')}`}>
+  const sized = size === undefined ? '' : `${size}% of ${of}`
+  const bar = (
+    <div
+      className="review-bar"
+      role="img"
+      aria-label={`${label}: ${parts.map((z) => `${z} ${shares[z]}%`).join(', ')}${sized && `; ${sized}`}`}
+      style={size === undefined ? undefined : { width: `${size}%` }}
+    >
       {parts.map((z) => (
         <span
           key={z}
@@ -129,6 +147,7 @@ export function ShareBar({ shares, label }: { shares: Record<TrainingZone, numbe
       ))}
     </div>
   )
+  return size === undefined ? bar : <div className="review-track" title={`${label}: ${sized}`}>{bar}</div>
 }
 
 export function SessionChip({ load }: { load: SessionLoad | null | undefined }) {
@@ -184,12 +203,12 @@ function SessionItem({
       {session.swappedFrom && (
         <p className="plan-swap">
           {session.sameWork ? (
-            <>Your choice in place of <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>.</>
+            <>Your choice in place of <span className="plan-swap-was">{changedNames(session).was}</span>.</>
           ) : session.movedFrom ? (
-            <>Moved here from {dayLong(session.movedFrom)}, in place of <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>.</>
+            <>Moved here from {dayLong(session.movedFrom)}, in place of <span className="plan-swap-was">{changedNames(session).was}</span>.</>
           ) : (
             <>
-              Your swap for <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>
+              Your swap for <span className="plan-swap-was">{changedNames(session).was}</span>
               {session.movedTo
                 ? `, which has moved to ${dayLong(session.movedTo)}.`
                 : '. It is dropped, not moved to a later day.'}
@@ -208,12 +227,14 @@ function SessionItem({
   )
 }
 
-export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, library = [], targets, testProfile, logbookConnected = false, onOpenSession, initialDate, raceRate, now }: TrainingPlanViewProps) {
+export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, library = [], onSaveWorkout, testProfile, logbookConnected = false, onOpenSession, initialDate, raceRate, now }: TrainingPlanViewProps) {
   const today = useMemo(() => todayIso(now), [now])
   const parsed = useMemo(() => parsePlanText(planText, { today: now }), [planText, now])
   // The coach's plan, and the same plan with this rower's swaps applied. The
   // second is what is shown and paced; the first is what the builder edits.
   const coachPlan = parsed.plan
+  // What each block aims for: the plan's own targets, or the starting values when it sets none.
+  const targets = useMemo(() => resolvePhaseTargets(coachPlan.targets), [coachPlan])
   const [swaps, setSwaps] = useState(savedSwaps)
   const plan = useMemo(() => applySwaps(coachPlan, swaps), [coachPlan, swaps])
   const days = useMemo(() => planDayMap(plan), [plan])
@@ -297,6 +318,22 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
   const monday = mondayOf(selected)
   const week = useMemo(() => planWeek(days, monday), [days, monday])
   const load = useMemo(() => weekLoad(week, (s) => loads.get(s.text) ?? null), [week, loads])
+  // The plan's biggest week of erg work for this rower, and the largest volume
+  // its blocks aim for: what a week's bars are drawn against, so that a taper
+  // week's are visibly shorter.
+  const volumes = useMemo(() => resolvePhaseVolumes(coachPlan.targets), [coachPlan])
+  const biggestWeekSeconds = useMemo(() => {
+    let most = 0
+    if (plan.days.length === 0) return most
+    const last = plan.days[plan.days.length - 1].date
+    for (let m = mondayOf(plan.days[0].date); m <= last; m = addDays(m, 7)) {
+      most = Math.max(most, weekLoad(planWeek(days, m), (s) => loads.get(s.text) ?? null).workSeconds)
+    }
+    return most
+  }, [plan, days, loads])
+  const topVolume = useMemo(() => Math.max(0, ...plan.days.flatMap((d) => (d.block ? [volumes[d.block]] : []))), [plan, volumes])
+  const planSize = barPercent(load.workSeconds, biggestWeekSeconds)
+  const targetSize = week.block ? barPercent(volumes[week.block], topVolume) : 100
 
   const todayPlan = days.get(today)
   const selectedPlan = days.get(selected)
@@ -394,9 +431,9 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
       <div className="plan">
         <PlanBuilder
           fit={fit}
-          targets={targets}
           initial={builder}
           library={library}
+          onSaveWorkout={onSaveWorkout}
           raceRate={raceRate}
           now={now}
           onCancel={() => setBuilder(null)}
@@ -553,15 +590,18 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
               <div className="plan-check">
                 <p className="plan-check-total">
                   {hoursMinutes(load.workSeconds)} of erg work in {load.workouts} {load.workouts === 1 ? 'session' : 'sessions'}
+                  , about {km(load.meters)}
                   {load.other > 0 && `, plus ${load.other} other ${load.other === 1 ? 'entry' : 'entries'}`}
                 </p>
-                <div className="review-compare">
+                <div className="review-compare review-compare-sized">
                   <span className="review-compare-you">Plan</span>
-                  <ShareBar shares={plannedShares} label="Plan" />
+                  <ShareBar shares={plannedShares} label="Plan" size={planSize} of="the plan's biggest week" />
+                  <span className="review-compare-size" title="Erg work as a percentage of the plan's biggest week">{planSize}%</span>
                   {target && (
                     <>
                       <span>Target</span>
-                      <ShareBar shares={target} label="Target" />
+                      <ShareBar shares={target} label="Target" size={targetSize} of="the plan's biggest week" />
+                      <span className="review-compare-size" title="The block's volume as a percentage of the plan's biggest week">{targetSize}%</span>
                     </>
                   )}
                 </div>
@@ -598,8 +638,9 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                   </p>
                 )}
                 <p className="hint">
-                  Percentages are shares of the week's erg work time (rests left out), with each piece placed in the zone
-                  your predicted split for it falls in.
+                  Zone percentages are shares of the week's erg work time (rests left out), with each piece placed in the
+                  zone your predicted split for it falls in. The length of each bar, and the figure beside it, is a
+                  percentage of the plan's biggest week.
                   {load.other > 0 && ' Entries that are not erg workouts, such as weights or water sessions, are not counted.'}
                   {!target && ' This week has no block in the plan, so there is no target to compare with.'}
                 </p>
@@ -989,30 +1030,7 @@ function SessionHelp() {
   return (
     <details className="plan-help">
       <summary>How to write a session</summary>
-      <table className="zone-table">
-        <tbody>
-          <tr><th scope="row"><code>3 x 30' / 1' UT2 r18-20</code></th><td>3 × 30 min, 1 min rest, in UT2, at rate 18 to 20</td></tr>
-          <tr><th scope="row"><code>4 x 2k / 5' AT r24</code></th><td>4 × 2000 m, 5 min rest, in AT, at rate 24</td></tr>
-          <tr><th scope="row"><code>8 x 250m / 2'</code></th><td>No zone, so each rower gets their best-effort splits</td></tr>
-          <tr><th scope="row"><code>5 x 5:00 / 5:00 TR</code></th><td>Times can be m:ss; TR and AN are best effort up to that zone</td></tr>
-          <tr><th scope="row"><code>2 x 20' / 5' UT1 + 10' AT</code></th><td>Sets joined with +</td></tr>
-          <tr><th scope="row"><code>3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2</code></th><td>Sets in brackets are rowed as one and repeated; the rest, zone or rate after the brackets is for the whole group</td></tr>
-          <tr><th scope="row"><code>10' UT2 r18-20 + 2' UT2 r18 [legs only]</code></th><td>A note in square brackets is shown to the rower during that piece</td></tr>
-          <tr><th scope="row"><code>2' 96% AT r24 + 2' 104% AT r28</code></th><td>A percentage before a zone is of that zone's target power: a little under AT, then a little over. UT2, UT1 and AT only</td></tr>
-          <tr><th scope="row"><code>20' 92% CP</code></th><td>92% of critical power</td></tr>
-          <tr><th scope="row"><code>3' 80% effort</code></th><td>80% of the way from critical power to all-out for a piece of that length</td></tr>
-          <tr><th scope="row"><code>4 x 1k / 4' redline 70%</code></th><td>Each piece ends with 70% of the reserve (W′) used</td></tr>
-          <tr><th scope="row"><code>6 x 500m / 2' max redline 80%</code></th><td>Written last: best effort that never uses more than 80% of the reserve</td></tr>
-          <tr><th scope="row"><code>Threshold castle: 3 x (2' 96% AT + 2' 104% AT) / 4'</code></th><td>Text before a colon and a space is a heading: rowers see it in place of the long line, and the workout when they open it</td></tr>
-          <tr><th scope="row"><code>2k test</code></th><td>A single all-out piece</td></tr>
-          <tr><th scope="row"><code>Weights</code></th><td>Anything else is shown as written</td></tr>
-        </tbody>
-      </table>
-      <p className="hint">
-        Zones are UT2, UT1, AT, TR and AN. Rest follows a slash; a bare number there is minutes up to 10 and seconds
-        above (<code>/5</code> is five minutes, <code>/90</code> is ninety seconds). An entry is only treated as a
-        workout when every part of it is understood.
-      </p>
+      <ShorthandSheet />
     </details>
   )
 }
@@ -1124,7 +1142,7 @@ function ImportPlan({
             rows={9}
             spellCheck={false}
             autoFocus
-            placeholder={"Date\tBlock\tSession\tSession 2\n2027-01-04\tA\t3 x 30' / 1' UT2 r18-20\tWeights\n2027-01-05\t\t4 x 2k / 5' AT r24"}
+            placeholder={"Date\tBlock\tSession\tSession 2\n2027-01-04\tA\t3 x 30' / 1'r UT2 sr18-20\tWeights\n2027-01-05\t\t4 x 2k / 5'r AT sr24"}
             aria-label="Plan rows"
             onKeyDown={(e) => {
               // Tab types a tab, so columns can be entered by hand.

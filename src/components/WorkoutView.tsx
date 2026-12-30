@@ -10,7 +10,7 @@ import {
 } from './WorkoutBuilder'
 import { PM5Controls } from './PM5Controls'
 import { predictForFit } from '../model/wprime'
-import { workoutRestSeconds } from '../model/workouts'
+import { NEW_WORKOUT_NAME, workoutRestSeconds } from '../model/workouts'
 import { sessionLength } from '../lib/time'
 import type { PM5State } from '../lib/pm5State'
 import type { Concept2State } from '../lib/concept2State'
@@ -39,7 +39,7 @@ export interface WorkoutViewProps {
   onDelete?: () => void
   onEdit?: () => void
   onCopy?: () => void
-  /** Given for a session of the training plan: choose a similar or alternate workout in its place. */
+  /** Given for a session of the training plan: change what is rowed there, on the rower's own plan. */
   onAlternatives?: () => void
   /** Given for a session of the training plan: the day it is on, and the plan's sessions either side of it. */
   planDay?: { label: string; onPrevious?: () => void; onNext?: () => void }
@@ -77,7 +77,7 @@ export function WorkoutView({
   onClose,
   registerLeaveGuard,
 }: WorkoutViewProps) {
-  const [name, setName] = useState(initialName ?? 'New workout')
+  const [name, setName] = useState(initialName ?? NEW_WORKOUT_NAME)
   const [intervals, setIntervals] = useState<EditableInterval[]>(() => {
     const src = initialIntervals && initialIntervals.length > 0 ? initialIntervals : [emptyInterval()]
     return ensureIntervalIds(src)
@@ -308,7 +308,7 @@ export function WorkoutView({
               <div className="view-footer-right">
                 {onAlternatives && (
                   <button type="button" className="view-secondary-btn" onClick={onAlternatives}>
-                    Similar or alternate workout
+                    Change session
                   </button>
                 )}
                 {mode === 'view-saved' && onCopy && (

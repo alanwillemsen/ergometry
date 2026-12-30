@@ -2455,6 +2455,8 @@ code {
 
 /* Stacked time-in-zone bar. Segments are separated by a 2px gap of surface. */
 .review-bar { display: flex; gap: 2px; height: 18px; min-width: 0; }
+/* A bar drawn at less than the full width sits on a faint track, so the room it leaves reads as volume not rowed. */
+.review-track { min-width: 0; border-radius: 3px; background: color-mix(in srgb, var(--text) 9%, transparent); }
 .review-seg { display: block; height: 100%; min-width: 2px; border-radius: 3px; }
 .review-seg-ut2 { background: var(--zone-ut2); }
 .review-seg-ut1 { background: var(--zone-ut1); }
@@ -2464,6 +2466,9 @@ code {
 .review-seg-other { background: color-mix(in srgb, var(--text) 45%, transparent); }
 .review-compare { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 6px 10px; font-size: 0.8125rem; }
 .review-compare-you { color: var(--text-h); font-weight: 600; }
+/* Bars drawn against the biggest week have their size beside them. */
+.review-compare-sized { grid-template-columns: auto 1fr auto; }
+.review-compare-size { min-width: 2.5rem; text-align: right; font-variant-numeric: tabular-nums; }
 .review-compare-head { grid-column: 1 / -1; margin-top: 4px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; }
 .review-term {
   padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit;
@@ -2475,6 +2480,15 @@ code {
 .review-about p { margin: 0 0 10px; line-height: 1.45; }
 .review-about .review-about-length { margin-bottom: 8px; font-size: 0.8125rem; }
 .review-about .view-secondary-btn { width: 100%; padding: 10px 12px; }
+/* A dialog with a table in it: the shorthand cheat sheet. */
+.review-about-wide { max-width: 760px; max-height: 90vh; overflow-y: auto; box-sizing: border-box; }
+.review-about-wide .plan-help { margin: 8px 0 12px; overflow-x: auto; }
+.review-about-wide .plan-help .zone-table th { white-space: normal; }
+@media (max-width: 600px) {
+  /* Each line above what it means: side by side they do not fit. */
+  .review-about-wide .zone-table tr { display: block; padding: 6px 0; border-bottom: 1px solid var(--border); }
+  .review-about-wide .zone-table th, .review-about-wide .zone-table td { display: block; padding: 0; border: 0; }
+}
 .review-range { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; }
 .review-range-field {
   flex: 1 1 8rem; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
@@ -2598,9 +2612,12 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
 .block-targets .zone-table input[type='number'] { width: 3.5rem; }
 .block-targets .zone-table tbody th { padding-left: 8px; }
 .block-targets-bad { color: var(--error); font-weight: 600; }
-.block-targets .zone-table td:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.block-targets-total { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* The volume is not one of the shares that add up to the total, so it stands a little apart from them. */
+.block-targets .zone-table thead th:last-child, .block-targets-volume { padding-left: 20px; }
+.block-targets-volume-label { display: none; }
 /* On a phone five inputs and a name do not fit in one row, so each block's
-   name goes on a line of its own above its inputs. */
+   name goes on a line above its inputs, with its volume at the end of that line. */
 @media (max-width: 600px) {
   .block-targets .zone-table, .block-targets .zone-table thead, .block-targets .zone-table tbody { display: block; }
   .block-targets .zone-table tr {
@@ -2609,8 +2626,14 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
   .block-targets .zone-table th, .block-targets .zone-table td { padding: 4px 0; border-bottom: 0; }
   .block-targets .zone-table thead th { white-space: nowrap; letter-spacing: 0; text-align: left; padding-left: 4px; }
   .block-targets .zone-table thead th:first-child { display: none; }
-  .block-targets .zone-table thead th:last-child, .block-targets .zone-table td:last-child { text-align: right; }
-  .block-targets .zone-table tbody th { grid-column: 1 / -1; padding: 8px 0 0; }
+  .block-targets .zone-table thead th:nth-last-child(2), .block-targets-total { text-align: right; }
+  .block-targets .zone-table thead th:last-child { display: none; }
+  .block-targets .zone-table .block-targets-volume {
+    grid-column: 4 / -1; grid-row: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 0 0;
+  }
+  .block-targets-volume-label { display: inline; font-size: 0.75rem; color: var(--text); white-space: nowrap; }
+  .block-targets .zone-table .block-targets-volume input[type='number'] { width: 4rem; flex: none; }
+  .block-targets .zone-table tbody th { grid-column: 1 / 4; grid-row: 1; padding: 8px 0 0; }
   .block-targets .zone-table tbody tr { padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .block-targets .zone-table tr.is-boundary th, .block-targets .zone-table tr.is-boundary td { border-bottom: 0; }
   .block-targets .zone-table input[type='number'] { width: 100%; box-sizing: border-box; padding-left: 4px; padding-right: 2px; }
@@ -2838,6 +2861,42 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-guide-more dl { margin: 8px 0 0; }
 .plan-guide-more dt { margin-top: 8px; font-weight: 600; color: var(--text-h); }
 .plan-guide-more dd { margin: 2px 0 0; line-height: 1.45; }
+/* Max weekly volume: the number, with its unit beside it as a two-way switch. */
+.plan-guide-volume > label { font-size: 0.875rem; color: var(--text); }
+.plan-guide-volume-row { display: flex; gap: 6px; }
+.plan-guide-volume-row input { flex: 1 1 0; min-width: 0; }
+.plan-unit { display: flex; flex: none; }
+.plan-unit button {
+  height: 34px; padding: 0 10px; border: 1px solid var(--border); background: var(--panel-bg); color: var(--text);
+  font: 500 0.8125rem var(--sans); cursor: pointer;
+}
+.plan-unit button:first-child { border-radius: 6px 0 0 6px; }
+.plan-unit button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.plan-unit button[aria-pressed='true'] { position: relative; background: var(--accent-bg); border-color: var(--accent-border); color: var(--text-h); font-weight: 700; }
+.plan-unit button:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
+.plan-unit button:disabled { opacity: 0.4; cursor: default; }
+/* What that comes to in a week of each block: read, not typed. */
+.plan-guide-volumes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 0 0 8px; }
+.plan-guide-volumes > div { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.plan-guide-volumes dt { font-size: 0.75rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text); }
+.plan-guide-volumes dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 2px 0 0; font-size: 0.8125rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.plan-guide-volumes dd strong { flex: 1 0 100%; font-size: 1.0625rem; color: var(--text-h); }
+.plan-guide-targets { margin-top: 8px; }
+.plan-guide-targets .block-targets { margin-top: 8px; }
+/* Inside the guide the table has less room than a page gives it. */
+.plan-guide-targets .zone-table thead th { white-space: nowrap; }
+.plan-guide-targets .zone-table th, .plan-guide-targets .zone-table td { padding-left: 6px; padding-right: 6px; }
+.plan-guide-targets .zone-table thead th:last-child, .plan-guide-targets .block-targets-volume { padding-left: 12px; }
+@media (max-width: 600px) {
+  /* One block to a line: its name, then its figures side by side. */
+  .plan-guide-volumes { grid-template-columns: 1fr; gap: 6px; }
+  .plan-guide-volumes > div { padding: 6px 10px; }
+  .plan-guide-volumes dd { gap: 0 10px; }
+  .plan-guide-volumes dd strong { flex: none; font-size: 0.9375rem; }
+  .plan-guide-targets .zone-table th, .plan-guide-targets .zone-table td { padding-left: 0; padding-right: 0; }
+  .plan-guide-targets .zone-table thead th { padding-left: 4px; }
+  .plan-guide-targets .block-targets .zone-table .block-targets-volume { padding-left: 0; }
+}
 .plan-start { max-width: 240px; }
 .plan-bweek { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-bweek-dates { font-weight: 400; color: var(--text); font-size: 0.8125rem; margin-left: 4px; }
@@ -2871,28 +2930,69 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
      off the side of the week. */
   .plan-bday { flex-direction: column; align-items: stretch; gap: 2px; }
   .plan-bday .plan-agenda-date { flex-basis: auto; padding-top: 2px; }
+  /* No date column to keep clear of here. */
+  .plan-bhead .plan-agenda-date { display: none; }
   /* A session takes two lines: its text across the full width, where it can
-     be read and typed, and under it what it was read as, the picker and the
-     remove button. */
+     be read and typed, and under it what it was read as, the library and
+     editor buttons, and the remove button. */
   .plan-bsessions { gap: 6px; }
-  .plan-bsession { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px 8px; }
+  .plan-bsession { display: grid; grid-template-columns: 1fr auto auto auto; align-items: center; gap: 4px 8px; }
   .plan-bsession input { grid-column: 1 / -1; grid-row: 1; width: 100%; box-sizing: border-box; }
   .plan-bsession .plan-bread { grid-column: 1; grid-row: 2; justify-self: start; text-align: left; }
-  .plan-bsession .plan-bpick { grid-column: 2; grid-row: 2; }
-  .plan-bsession .icon-btn { grid-column: 3; grid-row: 2; }
+  .plan-bsession .plan-bbtn-library { grid-column: 2; grid-row: 2; }
+  .plan-bsession .plan-bbtn-edit { grid-column: 3; grid-row: 2; }
+  .plan-bsession .icon-btn { grid-column: 4; grid-row: 2; }
+  .plan-bbtn { padding: 7px 12px; }
   /* The week's block takes the line under its name; its actions go under that, at the right. */
   .plan-bweek .plan-bweek-block { flex: 1 1 100%; min-width: 0; }
 }
 .plan-bflags { margin-top: 8px; }
-/* A narrow picker beside each session box: only its arrow shows until opened. */
-.plan-bpick {
-  flex: 0 0 2rem; width: 2rem; height: 2rem; padding: 0; text-indent: -999px; cursor: pointer;
-  border: 1px solid var(--border); border-radius: 6px; color: var(--text-h);
-  background: var(--panel-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23888'/%3E%3C/svg%3E") no-repeat center;
-  appearance: none; -webkit-appearance: none;
+/* Beside each session box: choose it from the library, or open it in the workout editor. */
+.plan-bbtn { flex: none; padding: 5px 9px; font-size: 0.8125rem; }
+/* What rowers will see in the plan, when it is not the line as written. */
+/* Above a week's days: what the boxes hold, in line with them. */
+.plan-bhead { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 3px; font-size: 0.75rem; color: var(--text); }
+.plan-bhead .plan-agenda-date { padding-top: 0; }
+.plan-bhead .review-term { font-size: inherit; }
+/* The short name the calendar gives a long line that has no name of its own. */
+.plan-blisted { margin: 3px 0 2px 2px; font-size: 0.75rem; color: var(--text); }
+.plan-blisted strong { font-weight: 600; color: var(--text-h); overflow-wrap: anywhere; }
+
+/* One session of the plan, chosen from the library or built in the workout
+   editor, in a dialog over the week grid. */
+.session-dialog {
+  width: 100%; max-width: 540px; max-height: 92vh; overflow-y: auto; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 12px; padding: 16px;
+  background: var(--panel-bg); border: 1px solid var(--border); border-radius: 10px;
+  font-size: 0.875rem; color: var(--text); text-align: left;
 }
-.plan-bpick:hover { border-color: var(--accent-border); }
-.plan-bpick option, .plan-bpick optgroup { text-indent: 0; }
+.session-dialog.is-editor { max-width: 760px; }
+.session-dialog-head h3 { margin: 0; font-size: 1rem; color: var(--text-h); }
+.session-dialog-head p { margin: 2px 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.session-dialog .plan-alt-heading, .session-dialog .zone-filter, .session-dialog .plan-vary-list, .session-dialog .hint { margin: 0; }
+.session-dialog-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.session-dialog-row .select-btn { padding: 6px 10px; font-size: 0.8125rem; }
+.session-pick-head { display: flex; align-items: baseline; gap: 8px; }
+.session-pick-head strong { color: var(--text-h); min-width: 0; overflow-wrap: anywhere; }
+.session-pick-head strong.plan-vary-text { font-weight: 500; }
+/* The name box and the line under it that says what rowers will see. */
+.builder-name { display: flex; flex-direction: column; gap: 4px; }
+.builder-name .hint strong { color: var(--text-h); font-weight: 600; overflow-wrap: anywhere; }
+.session-dialog-line { margin: 0; font-size: 0.8125rem; line-height: 1.5; }
+.session-dialog-line code { color: var(--text-h); overflow-wrap: anywhere; }
+.session-dialog-against { color: var(--text-h); font-variant-numeric: tabular-nums; }
+.session-dialog-keep { display: flex; align-items: center; gap: 8px; color: var(--text-h); cursor: pointer; }
+.session-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.session-dialog-buttons { display: flex; gap: 8px; margin-left: auto; }
+@media (max-width: 600px) {
+  /* The whole screen: the editor needs the width, and the list the height. */
+  .session-dialog-backdrop { padding: 0; align-items: stretch; }
+  .session-dialog, .session-dialog.is-editor {
+    max-width: none; max-height: none; border: 0; border-radius: 0;
+    padding: 14px 12px calc(14px + env(safe-area-inset-bottom));
+  }
+  .session-dialog-buttons button { padding: 10px 16px; }
+}
 .plan-bdelete { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); }
 .plan-bdelete:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 10%, transparent); }
 /* The plan on screen is not the one being followed yet. */
@@ -2956,6 +3056,8 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-cell-block { font-weight: 700; font-size: 0.6875rem; color: var(--block); }
 .plan-swap-ask { max-width: 420px; }
 .plan-swap-ask p { margin: 0 0 10px; line-height: 1.45; }
+/* A line of text after a button keeps clear of it. */
+.plan-swap-ask .leave-prompt-actions + p { margin-top: 12px; }
 .plan-swap-ask .plan-swap-what { font-family: var(--mono); font-size: 0.8125rem; color: var(--text-h); }
 .plan-swap-ask strong { color: var(--text-h); }
 .plan-vary-ask { max-width: 520px; max-height: 90vh; overflow-y: auto; }

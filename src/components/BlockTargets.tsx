@@ -3,42 +3,49 @@ import { BlockName } from './BlockName'
 import {
   PHASE_LABEL,
   PHASE_TARGETS,
+  PHASE_VOLUME_MAX,
+  PHASE_VOLUME_MIN,
+  PHASE_VOLUMES,
   resolvePhaseTargets,
   TRAINING_PHASES,
   phaseTargetError,
-  type PhaseTargets,
+  phaseVolumeError,
+  type PlanTargets,
   type TrainingPhase,
 } from '../model/review'
 import { Term } from './Term'
 
-/** The targets as typed: any number per zone, checked block by block. */
-export type BlockTargetInputs = PhaseTargets
+/** The targets as typed: for each block any number per zone, and its volume. */
+export type BlockTargetInputs = Record<TrainingPhase, Record<TrainingZone, number> & { volume?: number }>
 
 export interface BlockTargetsProps {
-  /** Null while the defaults are in use. */
-  targets: BlockTargetInputs | null
+  /** The plan's own targets. Null while it uses the starting values. */
+  targets: PlanTargets | null
   onChange: (targets: BlockTargetInputs | null) => void
 }
 
 /**
- * The share of rowing time each training block aims to put in each zone, which
- * the Review tab compares logged training against. The defaults are a
- * coaching convention, so a coach can replace them with the programme's own.
+ * A plan's targets for each training block: the share of rowing time in each
+ * zone, which the plan's weeks and logged rowing are compared with, and how
+ * big the block's weeks are, which the plan guide fits its weeks to. The
+ * starting values are a coaching convention, so a coach can replace them with
+ * the programme's own.
  */
 export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
-  // Targets saved before a block existed do not have a row for it.
-  const shown = { ...PHASE_TARGETS, ...targets }
-  const set = (phase: TrainingPhase, zone: TrainingZone, raw: string) => {
-    onChange({ ...shown, [phase]: { ...shown[phase], [zone]: raw === '' ? NaN : Number(raw) } })
+  // A block the plan has no row for shows the starting values.
+  const shown: BlockTargetInputs = { ...PHASE_TARGETS, ...targets }
+  const volumeOf = (phase: TrainingPhase) => shown[phase].volume ?? PHASE_VOLUMES[phase]
+  const set = (phase: TrainingPhase, key: TrainingZone | 'volume', raw: string) => {
+    onChange({ ...shown, [phase]: { ...shown[phase], [key]: raw === '' ? NaN : Number(raw) } })
   }
   const errors = TRAINING_PHASES.map((p) => ({ phase: p, error: phaseTargetError(shown[p]) })).filter((e) => e.error)
+  const volumeErrors = TRAINING_PHASES.filter((p) => phaseVolumeError(volumeOf(p)))
 
   return (
     <div className="zone-settings block-targets">
       <p className="hint">
-        How each block of training should be split between the zones, as a percentage of rowing time. The Logbook tab
-        compares your logged rowing with these. The starting values are a coaching convention for a university winter
-        season, not a published standard, so change them to match your own programme. Each row must add up to 100%.
+        For each block: the share of rowing time in each zone (a row adds up to 100%), and the size of its weeks as a
+        percentage of the max weekly volume. Saved with this plan. Fill the plan again to refit its weeks.
       </p>
       <table className="zone-table">
         <thead>
@@ -46,6 +53,7 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
             <th>Block</th>
             {TRAINING_ZONES.map((z) => <th key={z}><Term term={z} /> %</th>)}
             <th>Total</th>
+            <th>Volume %</th>
           </tr>
         </thead>
         <tbody>
@@ -68,8 +76,23 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
                     />
                   </td>
                 ))}
-                <td className={phaseTargetError(shown[p]) ? 'block-targets-bad' : undefined}>
+                <td className={`block-targets-total${phaseTargetError(shown[p]) ? ' block-targets-bad' : ''}`}>
                   {Math.round(total * 10) / 10}%
+                </td>
+                <td className="block-targets-volume">
+                  {/* Shown on a phone, where the column has no heading. The box has its own label. */}
+                  <span className="block-targets-volume-label" aria-hidden="true">Volume %</span>
+                  <input
+                    type="number"
+                    min={PHASE_VOLUME_MIN}
+                    max={PHASE_VOLUME_MAX}
+                    step={5}
+                    inputMode="decimal"
+                    aria-label={`${PHASE_LABEL[p]} volume, percent of the max weekly volume`}
+                    aria-invalid={phaseVolumeError(volumeOf(p)) ? true : undefined}
+                    value={Number.isFinite(volumeOf(p)) ? volumeOf(p) : ''}
+                    onChange={(e) => set(p, 'volume', e.target.value)}
+                  />
                 </td>
               </tr>
             )
@@ -78,7 +101,13 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
       </table>
       {errors.map((e) => (
         <p className="error" key={e.phase}>
-          {PHASE_LABEL[e.phase]}: {e.error} The Logbook tab uses the starting values for this block until it does.
+          {PHASE_LABEL[e.phase]}: {e.error} The starting values are used for this block until it does.
+        </p>
+      ))}
+      {volumeErrors.map((p) => (
+        <p className="error" key={p}>
+          {PHASE_LABEL[p]}: {phaseVolumeError(volumeOf(p))} {PHASE_VOLUMES[p]}% of the max weekly volume is used until
+          it does.
         </p>
       ))}
       {targets && (

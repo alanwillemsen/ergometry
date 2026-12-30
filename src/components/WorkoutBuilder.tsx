@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   DndContext,
   KeyboardSensor,
@@ -29,7 +29,7 @@ import {
 } from '../model/pacing'
 import { intervalLimits, pinFromPower, predictForFit, type IntervalLimit } from '../model/wprime'
 import type { Band, Workout, WorkoutInterval, WorkoutPrediction, ZoneCap } from '../model/workouts'
-import { intervalRate, parseRate, workoutRestSeconds } from '../model/workouts'
+import { UNNAMED_WORKOUT_NAME, intervalRate, parseRate, workoutRestSeconds } from '../model/workouts'
 import { HEAVY_STROKE_RATIO, strokeLoad } from '../model/strokeRate'
 import { STROKE_RANGE, bestCaseForce, limitsFromPeakPower } from '../model/strokeMechanics'
 import { RedlineChart } from './RedlineChart'
@@ -66,7 +66,7 @@ export interface EditableInterval {
   // Stroke-rate target as typed: "20" or "18-20". Empty = none.
   rateValue?: string
   // Free-form coaching note (e.g. "neg split rep 1"). A rate written here
-  // ("r22-24") is still picked up when the Rate field is empty.
+  // ("sr22-24" or "r22-24") is still picked up when the Rate field is empty.
   notes?: string
 }
 
@@ -196,7 +196,7 @@ export function buildWorkoutFromIntervals(
     if (s.notes && s.notes.trim() !== '') iv.notes = s.notes.trim()
     built.push(iv)
   }
-  const w: Workout = { id: 'custom', name: name || 'Custom workout', intervals: built }
+  const w: Workout = { id: 'custom', name: name || UNNAMED_WORKOUT_NAME, intervals: built }
   if (max < 100) w.maxRedline = max
   return w
 }
@@ -212,6 +212,12 @@ export interface WorkoutBuilderProps {
   maxRedline?: number
   onChange: (patch: { name?: string; intervals?: EditableInterval[]; maxRedline?: number }) => void
   readOnly?: boolean
+  /** What the name box is labelled, where a name is not needed. Left out = "Name". */
+  nameLabel?: string
+  /** Shown in the name box while it is empty. */
+  namePlaceholder?: string
+  /** A line under the name box, saying what the name is for here. */
+  nameHint?: ReactNode
 }
 
 export function WorkoutBuilder({
@@ -222,6 +228,9 @@ export function WorkoutBuilder({
   maxRedline: maxRedlineProp,
   onChange,
   readOnly = false,
+  nameLabel = 'Name',
+  namePlaceholder,
+  nameHint,
 }: WorkoutBuilderProps) {
   const maxRedline = normalizeMaxRedline(maxRedlineProp)
   const [selectMode, setSelectMode] = useState(false)
@@ -420,14 +429,18 @@ export function WorkoutBuilder({
   return (
     <div className={`builder${readOnly ? ' is-readonly' : ''}`}>
       {!readOnly && (
-        <label className="field">
-          <span>Name</span>
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => onChange({ name: e.target.value })}
-          />
-        </label>
+        <div className="builder-name">
+          <label className="field">
+            <span>{nameLabel}</span>
+            <input
+              type="text"
+              value={name}
+              placeholder={namePlaceholder}
+              onChange={(e) => onChange({ name: e.target.value })}
+            />
+          </label>
+          {nameHint && <p className="hint">{nameHint}</p>}
+        </div>
       )}
 
       {/* How hard Best effort goes. It steers nothing else, so it is only
@@ -762,7 +775,7 @@ function SortableIntervalCard({
     const rest = isFinite(restNum) && restNum > 0 ? ` · ${iv.restValue}r` : ''
     // A stroke rate set for the interval is part of what to row, so it shows without opening the row.
     const rateSet = intervalRate({ rate: parseRate(iv.rateValue) ?? undefined, notes: iv.notes })
-    const rate = rateSet ? (rateSet.min === rateSet.max ? `r${rateSet.min}` : `r${rateSet.min}-${rateSet.max}`) : ''
+    const rate = rateSet ? (rateSet.min === rateSet.max ? `sr${rateSet.min}` : `sr${rateSet.min}-${rateSet.max}`) : ''
     const used = prediction?.perIntervalRedlinePercent[lastIdx]
     const act = selectMode ? onToggleSelect : onToggleOpen
     return (
@@ -1095,8 +1108,8 @@ function SortableIntervalCard({
         const rateParsed = intervalRate({ rate: parseRate(iv.rateValue) ?? undefined, notes: iv.notes })
         const rateLabel = rateParsed
           ? rateParsed.min === rateParsed.max
-            ? ` · r${rateParsed.min}`
-            : ` · r${rateParsed.min}-${rateParsed.max}`
+            ? ` · sr${rateParsed.min}`
+            : ` · sr${rateParsed.min}-${rateParsed.max}`
           : ''
         // A prescribed rate that makes every stroke much heavier than the 2K
         // race stroke gets a note (see strokeRate.ts). No rate is suggested.
@@ -1198,12 +1211,12 @@ function SortableIntervalCard({
                 className="seg-per-stroke seg-eased"
                 title={`Needs an average of ${Math.round(best.needed)} N through a ${STROKE_RANGE.length.max} cm drive. The most one all-out stroke can average at that handle speed is about ${Math.round(best.available)} N, on the heaviest drag. A rough check scaled from your peak power, not a measurement.`}
               >
-                <Term term="Heavy stroke" />: r{rateParsed.max} at this split asks for more than one stroke can give, even at full
+                <Term term="Heavy stroke" />: rate {rateParsed.max} at this split asks for more than one stroke can give, even at full
                 reach. Raise the rate or slow the split.
               </div>
             ) : load !== null && rateParsed && load > HEAVY_STROKE_RATIO && (
               <div className="seg-per-stroke seg-eased">
-                <Term term="Heavy stroke" />: at r{rateParsed.max} each stroke must do {Math.round(load * 100)}% of the work of your 2K
+                <Term term="Heavy stroke" />: at rate {rateParsed.max} each stroke must do {Math.round(load * 100)}% of the work of your 2K
                 race stroke (rate {raceRate}).
               </div>
             )}

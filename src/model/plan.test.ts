@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   addDays,
+  barPercent,
   daysBetween,
   examplePlanText,
   plannedTests,
@@ -55,8 +56,8 @@ describe('parsePlanText', () => {
     const { plan, errors } = parsePlanText(
       [
         'Date\tBlock\tSession\tSession 2',
-        "2027-01-04\tAccumulation\t3 x 30' / 1' UT2 r18-20\tWeights",
-        "2027-01-05\t\t2 x 20' / 5' UT1",
+        "2027-01-04\tAccumulation\t3 x 30' / 1'r UT2 sr18-20\tWeights",
+        "2027-01-05\t\t2 x 20' / 5'r UT1",
         '2027-01-06\tT\tRest',
       ].join('\n'),
       opts,
@@ -65,7 +66,7 @@ describe('parsePlanText', () => {
     expect(plan.days.map((d) => d.date)).toEqual(['2027-01-04', '2027-01-05', '2027-01-06'])
     expect(plan.days.map((d) => d.block)).toEqual(['accumulation', 'accumulation', 'transmutation'])
     const [mon] = plan.days
-    expect(mon.sessions.map((s) => s.text)).toEqual(["3 x 30' / 1' UT2 r18-20", 'Weights'])
+    expect(mon.sessions.map((s) => s.text)).toEqual(["3 x 30' / 1'r UT2 sr18-20", 'Weights'])
     expect(mon.sessions[0].workout?.intervals).toHaveLength(3)
     expect(mon.sessions[1].workout).toBeNull()
     expect(plan.days[2].sessions[0]).toEqual({ text: 'Rest', workout: null })
@@ -155,13 +156,13 @@ describe('parsePlanText', () => {
 
   it('reads rows typed with spaces instead of columns', () => {
     const { plan, errors } = parsePlanText(
-      "Date Block Session\n2027-01-04 A 3 x 30' / 1' UT2 r18-20  Weights\n4 Jan 2027 Core\n2027-01-05 4 x 2k / 5' AT r24, steady",
+      "Date Block Session\n2027-01-04 A 3 x 30' / 1'r UT2 sr18-20  Weights\n4 Jan 2027 Core\n2027-01-05 4 x 2k / 5'r AT sr24, steady",
       opts,
     )
     expect(errors).toEqual([])
     expect(plan.days.map((d) => [d.date, d.block, d.sessions.map((s) => s.text)])).toEqual([
-      ['2027-01-04', 'accumulation', ["3 x 30' / 1' UT2 r18-20", 'Weights', 'Core']],
-      ['2027-01-05', 'accumulation', ["4 x 2k / 5' AT r24, steady"]],
+      ['2027-01-04', 'accumulation', ["3 x 30' / 1'r UT2 sr18-20", 'Weights', 'Core']],
+      ['2027-01-05', 'accumulation', ["4 x 2k / 5'r AT sr24, steady"]],
     ])
     expect(plan.days[0].sessions[0].workout).not.toBeNull()
   })
@@ -204,6 +205,10 @@ describe('weeks and load', () => {
     expect(load.zones.UT1).toBeCloseTo(40 * 60)
     expect(load.zones.AT).toBeCloseTo(36 * 60)
     expect(load.workSeconds).toBeCloseTo(316 * 60)
+    // Its distance is the sessions' own, at this rower's splits.
+    const sessions = week.days.flatMap((d) => d?.sessions ?? []).filter((s) => s.workout)
+    expect(load.meters).toBeCloseTo(sessions.reduce((sum, s) => sum + sessionLoad(s.workout!, fit)!.meters, 0))
+    expect(load.meters).toBeGreaterThan(60_000)
   })
 
   it('describes one session for one rower', () => {
@@ -216,6 +221,60 @@ describe('weeks and load', () => {
     const test = sessionLoad(plan.days[26].sessions[0].workout!, fit)!
     expect(test.category).toBe('Test')
     expect(test.meters).toBeCloseTo(2000)
+  })
+})
+
+describe('the length of a bar', () => {
+  it('is the amount as a whole percentage of the biggest, and full with nothing to compare with', () => {
+    expect(barPercent(30, 120)).toBe(25)
+    expect(barPercent(120, 120)).toBe(100)
+    expect(barPercent(130, 120)).toBe(100)
+    expect(barPercent(0, 120)).toBe(0)
+    expect(barPercent(30, 0)).toBe(100)
+  })
+})
+
+describe("a plan's own block targets", () => {
+  const days = "Date\tBlock\tSession\n2027-01-04\tAccumulation\t60' UT2 sr18-20\n2027-01-05\t\t4 x 2k / 5'r AT sr24"
+  const table = (...rows: string[]) => ['Targets\tUT2 %\tUT1 %\tAT %\tTR %\tAN %\tVolume %', ...rows].join('\n')
+  const read = (text: string) => parsePlanText(text, opts)
+  const texts = (text: string) => read(text).plan.days.map((d) => [d.date, d.block, ...d.sessions.map((s) => s.text)])
+
+  it('reads a targets table above the days, and reads the days as it would without one', () => {
+    const text = `${table('Accumulation\t80\t10\t5\t3\t2\t100', 'Transmutation\t60\t15\t15\t7\t3\t80')}\n${days}`
+    const { plan, errors } = read(text)
+    expect(errors).toEqual([])
+    expect(plan.targets).toEqual({
+      accumulation: { UT2: 80, UT1: 10, AT: 5, TR: 3, AN: 2, volume: 100 },
+      transmutation: { UT2: 60, UT1: 15, AT: 15, TR: 7, AN: 3, volume: 80 },
+    })
+    expect(texts(text)).toEqual(texts(days))
+    expect(texts(days)).toHaveLength(2)
+    // A plan with no table has no targets of its own.
+    expect(read(days).plan.targets).toBeUndefined()
+  })
+
+  it('takes the columns in any order, percent signs, and a table with no volume', () => {
+    const text = `Block targets\tAN\tTR\tAT\tUT1\tUT2\nRealization (1K)\t10%\t3%\t8%\t12%\t67%\n${days}`
+    const { plan, errors } = read(text)
+    expect(errors).toEqual([])
+    expect(plan.targets).toEqual({ realization1k: { UT2: 67, UT1: 12, AT: 8, TR: 3, AN: 10 } })
+    expect(texts(text)).toEqual(texts(days))
+  })
+
+  it('says what is wrong with a row, and leaves that block on the starting values', () => {
+    const mix = read(`${table('Accumulation\t80\t10\t5\t3\t2\t100', 'Transmutation\t60\t15\t5\t7\t3\t80')}\n${days}`)
+    expect(mix.errors).toEqual(['Targets for Transmutation: Adds up to 90%, not 100%. The starting values are used.'])
+    expect(Object.keys(mix.plan.targets!)).toEqual(['accumulation'])
+    const volume = read(`${table('Accumulation\t80\t10\t5\t3\t2\t500')}\n${days}`)
+    expect(volume.errors).toEqual(['Targets for Accumulation: Volume needs a percentage from 10 to 100. The starting value is used.'])
+    expect(volume.plan.targets).toEqual({ accumulation: { UT2: 80, UT1: 10, AT: 5, TR: 3, AN: 2 } })
+    const text = `Targets\tUT2 %\tUT1 %\tAT %\nAccumulation\t80\t10\t10\n${days}`
+    const short = read(text)
+    expect(short.errors).toEqual(['The targets table needs a column for each of UT2, UT1, AT, TR and AN.'])
+    expect(short.plan.targets).toBeUndefined()
+    // The days are still read.
+    expect(texts(text)).toEqual(texts(days))
   })
 })
 
@@ -232,7 +291,7 @@ describe('the 1K realization block', () => {
 
 describe('tests in the plan', () => {
   const { plan } = parsePlanText(
-    "2027-01-09\t6k test\n2027-01-12\t6k UT2 r20\n2027-01-16\t3 x 2k / 5' AT\n2027-02-06\t2k test\tWeights\n2027-02-13\tRace day",
+    "2027-01-09\t6k test\n2027-01-12\t6k UT2 sr20\n2027-01-16\t3 x 2k / 5'r AT\n2027-02-06\t2k test\tWeights\n2027-02-13\tRace day",
     opts,
   )
 

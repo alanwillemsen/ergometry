@@ -130,7 +130,7 @@ describe('token function', () => {
 })
 
 describe('writing a plan to Google Sheets', () => {
-  const rows = [['Date', 'Block', 'Session'], ['2027-01-04', 'Accumulation', "3 x 30' / 1' UT2"]]
+  const rows = [['Date', 'Block', 'Session'], ['2027-01-04', 'Accumulation', "3 x 30' / 1'r UT2"]]
   type Call = { method: string; url: string; body: unknown; auth: string }
   const recorder = (answers: Response[]) => {
     const calls: Call[] = []

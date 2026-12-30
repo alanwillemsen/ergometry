@@ -21,9 +21,9 @@ const zonesFor = (f: typeof fit) => {
 const zonesOf = zonesFor(fit)
 
 const UT2 = "60' UT2"
-const AT = "3 x 12' / 4' AT"
-const TR = "5 x 5' / 5' TR"
-const AN = "8 x 500m / 3' AN"
+const AT = "3 x 12' / 4'r AT"
+const TR = "5 x 5' / 5'r TR"
+const AN = "8 x 500m / 3'r AN"
 
 function week(days: string[][], weeks = 1): BuilderPlan {
   const plan = emptyBuilderPlan('2027-01-04', weeks)
@@ -33,13 +33,13 @@ function week(days: string[][], weeks = 1): BuilderPlan {
 
 describe('plannedHardSessions', () => {
   it('sorts sessions into easy, threshold and high by the review rules', () => {
-    const hard = plannedHardSessions(week([[UT2], [AT], ["2 x 20' / 5' UT1"], [TR], ['Weights'], [AN, UT2], ["3 x 3' / 3' AT"]]), zonesOf)
+    const hard = plannedHardSessions(week([[UT2], [AT], ["2 x 20' / 5'r UT1"], [TR], ['Weights'], [AN, UT2], ["3 x 3' / 3'r AT"]]), zonesOf)
     expect(hard.map((h) => [h.day, h.kind])).toEqual([[1, 'threshold'], [3, 'high'], [5, 'high']])
   })
   it('counts a short fast finisher as high, and under three minutes as not', () => {
     const kinds = (text: string) => plannedHardSessions(week([[text]]), zonesOf).map((h) => h.kind)
-    expect(kinds("2 x 20' / 5' UT1 + 3 x 2' / 2' TR")).toEqual(['high'])
-    expect(kinds("2 x 20' / 5' UT1 + 2 x 1' / 2' TR")).toEqual([])
+    expect(kinds("2 x 20' / 5'r UT1 + 3 x 2' / 2'r TR")).toEqual(['high'])
+    expect(kinds("2 x 20' / 5'r UT1 + 2 x 1' / 2'r TR")).toEqual([])
     expect(kinds('2k test')).toEqual(['high'])
   })
 })

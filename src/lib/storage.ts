@@ -32,9 +32,6 @@ export interface PersistedState {
   roster?: unknown
   rosterDefaultTier?: string
   squadWorkoutId?: string
-  // The rower's own time-in-zone targets for each training block, as typed
-  // (block → zone → percent of rowing time). Absent = the defaults.
-  blockTargets?: unknown
   // The training plan as pasted spreadsheet rows. Absent = no plan.
   planText?: string
 }

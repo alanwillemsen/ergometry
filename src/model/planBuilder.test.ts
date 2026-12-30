@@ -14,7 +14,12 @@ import {
   fitWeekToTarget,
   builderToText,
   emptyBuilderPlan,
+  atrSessionRoomMinutes,
+  atrDefaultWeekMinutes,
+  atrUnbrokenMinutes,
+  atrWeekRoomMinutes,
   generateAtrPlan,
+  metresAMinute,
   hasSessions,
   qualityCount,
   isPlainSteady,
@@ -29,10 +34,10 @@ import {
 import { addDays, parsePlanText, planDayMap, planWeek, sessionLoad, weekLoad } from './plan'
 import { parseShorthand, workoutFromShorthand } from './shorthand'
 import { fitProfile, TRAINING_ZONES } from './pacing'
-import { PHASE_TARGETS } from './review'
+import { PHASE_TARGETS, PHASE_VOLUMES, resolvePhaseVolumes } from './review'
 
-// The longest session is set to the 90 minutes the guide's own rows run to, so these plans are as it writes them.
-const base: AtrOptions = { endDate: '2027-03-06', weeks: 10, sessionsPerWeek: 6, restDay: 6, finalDay: '2k test', maxSessionMinutes: 90 }
+// The longest session is set to two hours, which holds the guide's own 90-minute rows with their breaks, so these plans are as it writes them.
+const base: AtrOptions = { endDate: '2027-03-06', weeks: 10, sessionsPerWeek: 6, restDay: 6, finalDay: '2k test', maxSessionMinutes: 120 }
 
 describe('ATR block lengths', () => {
   it('splits one cycle into accumulation, transmutation and realization', () => {
@@ -93,7 +98,7 @@ describe('generateAtrPlan', () => {
   it('puts the test on the final day, a short row before it and nothing after', () => {
     const last = plan.weeks[9]
     expect(last.days[5]).toEqual(['2k test']) // Saturday 6 March
-    expect(last.days[4]).toEqual(["20' UT2 r18-20"])
+    expect(last.days[4]).toEqual(["20' UT2 sr18-20"])
     expect(last.days[6]).toEqual([])
     const wed = generateAtrPlan({ ...base, endDate: '2027-03-03', finalDay: 'Race' }).weeks[9]
     expect(wed.days[2]).toEqual(['Race day'])
@@ -103,11 +108,11 @@ describe('generateAtrPlan', () => {
   it('keeps harder sessions apart and builds volume through accumulation', () => {
     const [w1, w2] = plan.weeks
     expect(w1.days.map((d) => d.length)).toEqual([1, 1, 1, 1, 1, 1, 0])
-    expect(w1.days[1][0]).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30")
-    expect(w1.days[4][0]).toBe("3 x 10' / 4' AT r24-26 + 4 x 250m / 1' AN r34-36")
-    expect(w1.days[0][0]).toBe("3 x 20' / 1' UT2 r18-20")
+    expect(w1.days[1][0]).toBe("2 x 20' / 5'r UT1 sr20-22 + 3 x 2' / 2'r TR sr28-30")
+    expect(w1.days[4][0]).toBe("3 x 10' / 4'r AT sr24-26 + 4 x 250m / 1'r AN sr34-36")
+    expect(w1.days[0][0]).toBe("3 x 20' / 1'r UT2 sr18-20")
     // Written as 3 x 25', then broken up under the default limit of 20 minutes.
-    expect(w2.days[0][0]).toBe("5 x 15' / 1' UT2 r18-20")
+    expect(w2.days[0][0]).toBe("5 x 15' / 1'r UT2 sr18-20")
     const trans = plan.weeks[5]
     expect([trans.days[1][0], trans.days[3][0], trans.days[5][0]].map((s) => s.match(/AT|TR|AN/)![0])).toEqual(['AT', 'TR', 'AN'])
     // The days between the harder sessions are UT2; UT1 follows the rest day.
@@ -213,7 +218,7 @@ describe('rows', () => {
     plan.weeks[0].days[0].push('Weights')
     const text = builderToText(plan)
     expect(text.split('\n')[0]).toBe('Date\tBlock\tSession\tSession 2\tSession 3')
-    expect(text.split('\n')[1]).toBe("2027-02-08\tAccumulation\t3 x 20' / 1' UT2 r18-20\t40' UT2 r18-20\tWeights")
+    expect(text.split('\n')[1]).toBe("2027-02-08\tAccumulation\t3 x 20' / 1'r UT2 sr18-20\t40' UT2 sr18-20\tWeights")
     const read = parsePlanText(text)
     expect(read.errors).toEqual([])
     expect(builderFromPlan(read.plan)).toEqual(plan)
@@ -232,6 +237,31 @@ describe('rows', () => {
     expect(parsePlanText(builderToText(plan)).plan.days[0].sessions.map((s) => s.text)).toEqual(['2k test', '"Quoted" note'])
   })
 
+  it("writes a plan's own block targets above its rows, and reads them back", () => {
+    const plan = emptyBuilderPlan('2027-01-04', 1)
+    plan.weeks[0].block = 'accumulation'
+    plan.weeks[0].days[0] = ["60' UT2 sr18-20"]
+    // The starting values need no table.
+    expect(builderToText(plan).split('\n')[0]).toBe('Date\tBlock\tSession')
+    expect(builderToText({ ...plan, targets: { ...PHASE_TARGETS } }).split('\n')[0]).toBe('Date\tBlock\tSession')
+    const mine = { ...plan, targets: { transmutation: { ...PHASE_TARGETS.transmutation, volume: 80 } } }
+    // Every block is written, so the table says what the plan is checked against.
+    expect(builderToText(mine).split('\n').slice(0, 6)).toEqual([
+      'Targets\tUT2 %\tUT1 %\tAT %\tTR %\tAN %\tVolume %',
+      'Accumulation\t75\t15\t7\t2\t1\t100',
+      'Transmutation\t60\t15\t15\t7\t3\t80',
+      'Realization\t65\t10\t10\t8\t7\t45',
+      'Realization (1K)\t67\t12\t8\t3\t10\t45',
+      'Date\tBlock\tSession',
+    ])
+    const back = builderFromPlan(parsePlanText(builderToText(mine)).plan)!
+    expect(back.weeks).toEqual(plan.weeks)
+    expect(resolvePhaseVolumes(back.targets).transmutation).toBe(80)
+    expect(builderToText(back)).toBe(builderToText(mine))
+    // A plan read without a table has none to write.
+    expect(builderFromPlan(parsePlanText(builderToText(plan)).plan)!.targets).toBeUndefined()
+  })
+
   it('knows an empty plan', () => {
     expect(hasSessions(emptyBuilderPlan('2027-01-04'))).toBe(false)
     expect(hasSessions(generateAtrPlan(base))).toBe(true)
@@ -247,8 +277,8 @@ describe('1K final day', () => {
     // The block survives being written out as rows and read back.
     expect(builderToText(plan)).toContain('\tRealization (1K)\t')
     expect(builderFromPlan(parsePlanText(builderToText(plan)).plan)?.weeks[9].block).toBe('realization1k')
-    expect(plan.weeks[9].days[1]).toEqual(["4 x 500m / 4' AN r34-36"])
-    expect(plan.weeks[8].days.flat()).toContain("6 x 500m / 3' AN r34-36")
+    expect(plan.weeks[9].days[1]).toEqual(["4 x 500m / 4'r AN sr34-36"])
+    expect(plan.weeks[8].days.flat()).toContain("6 x 500m / 3'r AN sr34-36")
     expect(plan.weeks[8].days.flat().some((s) => s.includes('x 1k'))).toBe(false)
     for (const text of plan.weeks.flatMap((w) => w.days.flat())) expect(parseShorthand(text), text).not.toBeNull()
   })
@@ -274,81 +304,171 @@ describe('fitting weeks to the block targets', () => {
     return seen.get(text)?.zones ?? null
   }
   const minutes = (text: string) => TRAINING_ZONES.reduce((sum, z) => sum + zonesOf(text)![z], 0) / 60
+  // The rests between a session's pieces. The one after the last piece is not part of the session.
+  const rests = (text: string) => {
+    const intervals = parseShorthand(text) ?? []
+    return intervals.reduce((sum, iv, i) => sum + (iv.rest.kind === 'duration' && i < intervals.length - 1 ? iv.rest.seconds : 0), 0) / 60
+  }
   const hardShare = (week: { days: string[][] }) => {
     const texts = week.days.flat()
     const hard = texts.reduce((sum, t) => sum + zonesOf(t)!.AT + zonesOf(t)!.TR + zonesOf(t)!.AN, 0) / 60
     return (hard / texts.reduce((sum, t) => sum + minutes(t), 0)) * 100
   }
   const targetHard = (block: keyof typeof PHASE_TARGETS) => PHASE_TARGETS[block].AT + PHASE_TARGETS[block].TR + PHASE_TARGETS[block].AN
-  const fitted = (sessionsPerWeek: number, maxSessionMinutes = 90) =>
-    generateAtrPlan({ ...base, sessionsPerWeek, maxSessionMinutes }, { targets: PHASE_TARGETS, zonesOf })
+  const total = (week: { days: string[][] }) => week.days.flat().reduce((sum, t) => sum + (zonesOf(t) ? minutes(t) : 0), 0)
+  const fitted = (sessionsPerWeek: number, maxSessionMinutes = 120, more: Partial<AtrOptions> = {}) =>
+    generateAtrPlan({ ...base, sessionsPerWeek, maxSessionMinutes, ...more }, { targets: PHASE_TARGETS, zonesOf })
 
-  it('brings the hard share of a week that was too hard to within three points of the target', () => {
-    for (const n of [3, 4, 5, 6, 7]) {
-      const before = generateAtrPlan({ ...base, sessionsPerWeek: n })
-      // The last week is the test week, which is left as it is.
-      fitted(n).weeks.slice(0, 9).forEach((week, w) => {
-        const target = targetHard(week.block!)
-        if (hardShare(before.weeks[w]) <= target) return
-        expect(Math.abs(hardShare(week) - target), `${n}/wk week ${w + 1}: ${hardShare(week).toFixed(1)}% hard`).toBeLessThan(3)
-      })
-    }
+  it('counts the breaks in steady rowing against the longest session, and given no volume fits to nine tenths of what the first sessions hold', () => {
+    // 70 minutes in pieces of up to 20 has three breaks, 73 minutes in all. 75 would have four.
+    expect(atrSessionRoomMinutes(75)).toBe(70)
+    // Under an hour a row is left whole, so it has no breaks.
+    expect(atrSessionRoomMinutes(60)).toBe(55)
+    // Pieces of ten take more breaks.
+    expect(atrSessionRoomMinutes(75, 10)).toBe(65)
+    expect(atrWeekRoomMinutes(6, 6, 75)).toBe(420)
+    expect(atrDefaultWeekMinutes(6, 6, 75)).toBe(375)
+    expect(atrDefaultWeekMinutes(6, 6, 60)).toBe(300)
+    expect(atrDefaultWeekMinutes(6, 6, 90)).toBe(465)
+    expect(atrDefaultWeekMinutes(4, 4, 75)).toBe(255)
+    // Three second sessions are 40 minutes each, whatever the longest session.
+    expect(atrWeekRoomMinutes(9, 6, 75)).toBe(540)
+    expect(atrDefaultWeekMinutes(9, 6, 75)).toBe(495)
+    // A number typed out of range is held to the limits the guide keeps, not looped over.
+    expect(atrSessionRoomMinutes(100000)).toBe(115)
+    expect(atrSessionRoomMinutes(NaN)).toBeNaN()
   })
 
-  it('adds easy rowing to the easy rows and ahead of the main set, and never shortens a week', () => {
-    const before = generateAtrPlan({ ...base, sessionsPerWeek: 3 })
-    const after = fitted(3)
-    // Three sessions in transmutation: two harder days with the easy row between them.
-    expect(before.weeks[5].days.flat()).toEqual(["4 x 2k / 5' AT r24-26", "2 x 20' / 5' UT1 r20-22", "5 x 5' / 5' TR r28-30"])
-    // TR comes down to its share, and the AN the week lacked is added.
-    expect(after.weeks[5].days.flat()).toEqual([
-      "20' / 1' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 20' / 1' UT2 r18-20 + 15' UT2 r18-20",
-      "2 x 20' / 5' UT1 r20-22",
-      "20' / 1' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 3 x 15' / 1' UT2 r18-20",
-    ])
-    // The test week is left as written.
-    expect(after.weeks[9]).toEqual(before.weeks[9])
-    for (const n of [3, 4, 6, 9]) {
-      const written = generateAtrPlan({ ...base, sessionsPerWeek: n })
-      fitted(n).weeks.forEach((week, w) => {
-        const total = (wk: { days: string[][] }) => wk.days.flat().reduce((sum, t) => sum + (zonesOf(t) ? minutes(t) : 0), 0)
-        expect(total(week), `${n}/wk week ${w + 1}`).toBeGreaterThan(total(written.weeks[w]) - 10)
-      })
-    }
-  })
-
-  it('keeps every session within the longest allowed, cutting its own rows and taking reps off when there is no room', () => {
-    for (const cap of [45, 60, 90]) {
-      for (const n of [3, 4, 6, 9]) {
-        fitted(n, cap).weeks.forEach((week, w) => {
-          for (const text of week.days.flat()) {
-            if (!zonesOf(text)) continue
-            expect(minutes(text), `${n}/wk cap ${cap} week ${w + 1}: ${text}`).toBeLessThanOrEqual(cap + 0.5)
-          }
+  it("makes each week the biggest week's rowing times its block's volume, to within ten minutes", () => {
+    for (const cap of [45, 60, 75, 90, 120]) {
+      for (const n of [3, 4, 5, 6, 9]) {
+        const days = Math.min(n, 6)
+        const full = atrDefaultWeekMinutes(n, days, cap)
+        // The last week is the test week, which is left as it is.
+        fitted(n, cap).weeks.slice(0, 9).forEach((week, w) => {
+          const size = (full * PHASE_VOLUMES[week.block!]) / 100
+          expect(Math.abs(total(week) - size), `${n}/wk cap ${cap} week ${w + 1}: ${total(week).toFixed(0)} of ${size}`).toBeLessThanOrEqual(10)
         })
       }
     }
-    // Left out, the longest session is an hour, with or without a profile to pace it.
-    expect(ATR_DEFAULT_SESSION_MINUTES).toBe(60)
-    const usual: AtrOptions = { ...base, maxSessionMinutes: undefined }
-    const paced = generateAtrPlan(usual, { targets: PHASE_TARGETS, zonesOf })
-    for (const text of paced.weeks.flatMap((w) => w.days.flat())) if (zonesOf(text)) expect(minutes(text), text).toBeLessThanOrEqual(60.5)
-    const timed = (text: string) => (parseShorthand(text) ?? []).every((iv) => iv.work.kind === 'duration')
-    for (const text of generateAtrPlan(usual).weeks.flatMap((w) => w.days.flat())) if (timed(text) && zonesOf(text)) expect(minutes(text), text).toBeLessThanOrEqual(60.5)
-    // Easy rowing gives way before the hard reps do: a UT1 rep comes off, and the 90-minute rows are an hour.
-    expect(generateAtrPlan(usual).weeks[3].days.flat()).toEqual([
-      "3 x 20' / 1' UT2 r18-20",
-      "2 x 25' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30",
-      "3 x 20' / 1' UT2 r18-20",
-      "3 x 20' / 1' UT2 r18-20",
-      "3 x 15' / 5' AT r24-26 + 4 x 250m / 1' AN r34-36",
-      "3 x 20' / 1' UT2 r18-20",
+    // The usual week: 6 h 15 min, then 85% and 45% of it.
+    expect(fitted(6, 75).weeks.slice(0, 9).map((week) => Math.round(total(week) / 5) * 5)).toEqual([375, 375, 375, 370, 370, 320, 320, 320, 170])
+  })
+
+  it("takes the coach's own biggest week and block volumes, and no more than the sessions hold", () => {
+    const four = fitted(6, 75, { weekMinutes: 240 })
+    expect([0, 5, 8].map((w) => Math.round(total(four.weeks[w]) / 5) * 5)).toEqual([240, 200, 110])
+    // Six sessions of 75 minutes hold seven hours of steady rowing. The harder days have longer rests, so the week comes out under that.
+    const most = fitted(6, 75, { weekMinutes: 900 })
+    expect(total(most.weeks[0])).toBeGreaterThan(380)
+    expect(total(most.weeks[0])).toBeLessThanOrEqual(420)
+    const volumes = { ...PHASE_VOLUMES, transmutation: 100, realization: 60 }
+    const mine = generateAtrPlan({ ...base, maxSessionMinutes: 75 }, { targets: PHASE_TARGETS, volumes, zonesOf })
+    // A transmutation week of 6 h 15 min is out of reach: its harder sessions are mostly rests.
+    expect([0, 5, 8].map((w) => Math.round(total(mine.weeks[w]) / 5) * 5)).toEqual([375, 360, 225])
+  })
+
+  it('brings the hard share to within four points of the target, from four to six sessions a week', () => {
+    for (const cap of [60, 75]) {
+      for (const n of [4, 5, 6]) {
+        fitted(n, cap).weeks.slice(0, 9).forEach((week, w) => {
+          const target = targetHard(week.block!)
+          expect(Math.abs(hardShare(week) - target), `${n}/wk cap ${cap} week ${w + 1}: ${hardShare(week).toFixed(1)}% hard`).toBeLessThan(4)
+        })
+      }
+    }
+  })
+
+  it('leaves a very big week short of its hard share before it writes more than half as many reps again', () => {
+    // Nine sessions of up to two hours: a transmutation week of over ten hours, 15% of it AT, would be twelve 2ks.
+    const week = fitted(9).weeks[5]
+    expect(week.days.flat().find((s) => s.includes('2k'))).toContain("6 x 2k / 5'r AT sr24-26")
+    expect(total(week)).toBeGreaterThan(600)
+    expect(targetHard('transmutation') - hardShare(week)).toBeGreaterThan(4)
+    expect(targetHard('transmutation') - hardShare(week)).toBeLessThan(10)
+  })
+
+  it('adds easy rowing to the easy rows and ahead of the main set, and before a UT1 session when nothing else has room', () => {
+    const before = generateAtrPlan({ ...base, sessionsPerWeek: 3, maxSessionMinutes: 75 })
+    const after = fitted(3, 75)
+    // Three sessions in transmutation: two harder days with the UT1 session between them.
+    expect(before.weeks[5].days.flat()).toEqual(["4 x 2k / 5'r AT sr24-26", "2 x 20' / 5'r UT1 sr20-22", "5 x 5' / 5'r TR sr28-30"])
+    // AT, TR and UT1 come down to their shares, and the AN the week lacked is added. The harder days are then full,
+    // rests counted, so the last of the steady rowing goes before the UT1.
+    expect(after.weeks[5].days.flat()).toEqual([
+      "20' / 1'r UT2 sr18-20 + 3 x 2k / 5'r AT sr24-26 + 15' UT2 sr18-20",
+      "30' UT2 sr18-20 + 20' / 5'r UT1 sr20-22",
+      "20' UT2 sr18-20 + 2 x 5' / 5'r TR sr28-30 + 3 x 500m / 3'r AN sr32-34 + 20' UT2 sr18-20",
+    ])
+    // The test week is left as written.
+    expect(after.weeks[9]).toEqual(before.weeks[9])
+  })
+
+  it('takes easy rowing off the easy rows of a week written too big, and leaves its sets', () => {
+    // The taper as written is about two and a half hours; at four hours a full week it is to be 1 h 50 min.
+    const taper = fitted(6, 60, { weekMinutes: 240 }).weeks[8]
+    expect(taper.days.flat()).toEqual([
+      "35' UT2 sr18-20",
+      "2 x 1k / 5'r TR sr30-32",
+      "10' / 3'r UT1 sr20-22",
+      "10' / 4'r AT sr26-28",
+      "40' UT2 sr18-20",
+      "9 x 250m / 2'r AN sr36-38",
+    ])
+    // No easy row is cut below twenty minutes.
+    for (const n of [3, 4, 6, 9]) {
+      for (const text of fitted(n, 45, { weekMinutes: 90 }).weeks.slice(0, 9).flatMap((w) => w.days.flat())) {
+        const row = /^(\d+)' UT2 sr18-20$/.exec(text)
+        if (row) expect(Number(row[1]), text).toBeGreaterThanOrEqual(20)
+      }
+    }
+  })
+
+  it('spreads the easy minutes of a big taper week over its short sessions before its rows', () => {
+    expect(fitted(6, 90).weeks[8].days.flat()).toEqual([
+      "50' UT2 sr18-20",
+      "15' UT2 sr18-20 + 4 x 1k / 5'r TR sr30-32",
+      "2 x 10' / 3'r UT1 sr20-22",
+      "10' UT2 sr18-20 + 2 x 10' / 4'r AT sr26-28",
+      "45' UT2 sr18-20",
+      "25' UT2 sr18-20 + 9 x 250m / 2'r AN sr36-38",
     ])
   })
 
-  it('brings each of AT, TR and AN to within four points of its target, from four sessions a week up', () => {
-    for (const n of [4, 5, 6, 7]) {
-      fitted(n).weeks.slice(0, 9).forEach((week, w) => {
+  it('keeps every session within the longest allowed with its rests counted, cutting its own rows and taking reps off when there is no room', () => {
+    for (const cap of [45, 60, 75, 90, 120]) {
+      for (const n of [3, 4, 6, 9]) {
+        for (const maxPieceMinutes of [10, 20, 30]) {
+          fitted(n, cap, { maxPieceMinutes }).weeks.forEach((week, w) => {
+            for (const text of week.days.flat()) {
+              if (!zonesOf(text)) continue
+              expect(minutes(text) + rests(text), `${n}/wk cap ${cap} pieces ${maxPieceMinutes} week ${w + 1}: ${text}`).toBeLessThanOrEqual(cap + 0.5)
+            }
+          })
+        }
+      }
+    }
+    // Left out, the longest session is 75 minutes, with or without a profile to pace it.
+    expect(ATR_DEFAULT_SESSION_MINUTES).toBe(75)
+    const usual: AtrOptions = { ...base, maxSessionMinutes: undefined }
+    const paced = generateAtrPlan(usual, { targets: PHASE_TARGETS, zonesOf })
+    for (const text of paced.weeks.flatMap((w) => w.days.flat())) if (zonesOf(text)) expect(minutes(text) + rests(text), text).toBeLessThanOrEqual(75.5)
+    const timed = (text: string) => (parseShorthand(text) ?? []).every((iv) => iv.work.kind === 'duration')
+    for (const text of generateAtrPlan(usual).weeks.flatMap((w) => w.days.flat())) if (timed(text) && zonesOf(text)) expect(minutes(text) + rests(text), text).toBeLessThanOrEqual(75.5)
+    // Easy rowing gives way before the hard reps do: a UT1 rep comes off, and the 90-minute rows are cut to fit with their breaks.
+    expect(generateAtrPlan(usual).weeks[3].days.flat()).toEqual([
+      "3 x 20' / 1'r UT2 sr18-20",
+      "2 x 25' / 5'r UT1 sr20-22 + 3 x 2' / 2'r TR sr28-30",
+      "2 x 20' / 1'r UT2 sr18-20 + 2 x 15' / 1'r UT2 sr18-20",
+      "2 x 20' / 1'r UT2 sr18-20 + 2 x 15' / 1'r UT2 sr18-20",
+      "3 x 15' / 5'r AT sr24-26 + 4 x 250m / 1'r AN sr34-36",
+      "3 x 20' / 1'r UT2 sr18-20",
+    ])
+  })
+
+  it('brings each of AT, TR and AN to within four points of its target, from four to six sessions a week', () => {
+    for (const n of [4, 5, 6]) {
+      fitted(n, 75).weeks.slice(0, 9).forEach((week, w) => {
         const texts = week.days.flat()
         const total = texts.reduce((sum, t) => sum + minutes(t), 0)
         for (const z of ['AT', 'TR', 'AN'] as const) {
@@ -376,7 +496,7 @@ describe('fitting weeks to the block targets', () => {
     }
   })
 
-  it('keeps every guide plan within the limit, with the same work as before', () => {
+  it('keeps every guide plan within the limit on unbroken steady rowing', () => {
     const continuous = (text: string) => {
       let run = 0
       let longest = 0
@@ -390,42 +510,64 @@ describe('fitting weeks to the block targets', () => {
     const work = (plan: { weeks: { days: string[][] }[] }) =>
       plan.weeks.flatMap((w) => w.days.flat()).reduce((sum, t) => sum + (zonesOf(t) ? minutes(t) : 0), 0)
     for (const n of [3, 6, 9]) {
-      for (const limit of [20, 30, 45]) {
+      for (const limit of [10, 20, 30, 45]) {
         const plan = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: limit }, { targets: PHASE_TARGETS, zonesOf })
         for (const text of plan.weeks.flatMap((w) => w.days.flat())) {
-          // Less than an hour in all is left whole.
-          if (!zonesOf(text) || minutes(text) < 60) continue
+          // A session shorter than an hour, or than three pieces, is left whole.
+          if (!zonesOf(text) || minutes(text) < atrUnbrokenMinutes(limit)) continue
           expect(continuous(text), `${n}/wk limit ${limit}: ${text}`).toBeLessThanOrEqual(limit)
         }
-        const whole = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: 120 }, { targets: PHASE_TARGETS, zonesOf })
-        expect(work(plan)).toBeCloseTo(work(whole), 5)
+        // As the guide writes them, with room for every break, the sessions hold the same work however they are broken up.
+        const written = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: limit })
+        const whole = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: 120 })
+        expect(work(written)).toBeCloseTo(work(whole), 5)
       }
     }
   })
 
-  it("leaves a day's second session at its 40 minutes, and still keeps the hard share to its target", () => {
+  it('turns rowing time into distance at the pace of each zone in the mix', () => {
+    const speeds = { UT2: 240, UT1: 250, AT: 270, TR: 285, AN: 300 }
+    expect(metresAMinute({ UT2: 100, UT1: 0, AT: 0, TR: 0, AN: 0 }, speeds)).toBe(240)
+    expect(metresAMinute({ UT2: 50, UT1: 0, AT: 0, TR: 0, AN: 50 }, speeds)).toBe(270)
+    // A block with more hard rowing covers more metres in the same time.
+    expect(metresAMinute(PHASE_TARGETS.transmutation, speeds)).toBeGreaterThan(metresAMinute(PHASE_TARGETS.accumulation, speeds))
+    expect(metresAMinute({ UT2: 0, UT1: 0, AT: 0, TR: 0, AN: 0 }, speeds)).toBe(0)
+  })
+
+  it("leaves a day's second session at its 40 minutes, and takes one off only when the taper is too big with it", () => {
     for (const sessionDays of [[2, 1, 0, 2, 1, 1, 0], [2, 1, 2, 1, 2, 1, 0], [2, 2, 2, 2, 2, 2, 0]]) {
       for (const maxSessionMinutes of [60, 90]) {
         const plan = generateAtrPlan(
           { ...base, sessionsPerWeek: undefined, restDay: undefined, sessionDays, maxSessionMinutes },
           { targets: PHASE_TARGETS, zonesOf },
         )
+        const sessions = sessionDays.reduce((sum, n) => sum + n, 0)
+        const full = atrDefaultWeekMinutes(sessions, sessionDays.filter((n) => n > 0).length, maxSessionMinutes)
         plan.weeks.slice(0, 9).forEach((week, w) => {
           const where = `${sessionDays} at ${maxSessionMinutes}' week ${w + 1}`
+          const taper = week.block === 'realization'
           week.days.forEach((day, d) => {
-            expect(day, where).toHaveLength(sessionDays[d])
-            if (sessionDays[d] > 1) expect(day[1], where).toBe("40' UT2 r18-20")
+            // Every day keeps its first session, and outside the taper its second.
+            if (taper) expect(day.length, where).toBeGreaterThanOrEqual(Math.min(1, sessionDays[d]))
+            else expect(day, where).toHaveLength(sessionDays[d])
+            if (day.length > 1) expect(day[1], where).toBe("40' UT2 sr18-20")
           })
-          // The easy minutes the seconds cannot take go to the first sessions, or the hard reps give way.
+          expect(Math.abs(total(week) - (full * PHASE_VOLUMES[week.block!]) / 100), `${where}: ${total(week).toFixed(0)} min`).toBeLessThanOrEqual(10)
           expect(hardShare(week) - targetHard(week.block!), `${where}: ${hardShare(week).toFixed(1)}% hard`).toBeLessThan(3)
         })
       }
     }
+    // Three second sessions fit a taper week of four and a half hours. Six do not fit one of 4 h 15 min: the harder days lose theirs.
+    const count = (sessionDays: number[], maxSessionMinutes: number) =>
+      generateAtrPlan({ ...base, sessionsPerWeek: undefined, restDay: undefined, sessionDays, maxSessionMinutes }, { targets: PHASE_TARGETS, zonesOf })
+        .weeks[8].days.map((day) => day.length)
+    expect(count([2, 1, 2, 1, 2, 1, 0], 90)).toEqual([2, 1, 2, 1, 2, 1, 0])
+    expect(count([2, 2, 2, 2, 2, 2, 0], 60)).toEqual([2, 1, 2, 1, 2, 1, 0])
   })
 
   it('leaves a week alone when a session in it is not a workout', () => {
-    const week = { block: 'transmutation' as const, days: [["4 x 2k / 5' AT r24-26"], ['Water'], ["40' UT2 r18-20"], [], [], [], []] }
-    expect(fitWeekToTarget(week, PHASE_TARGETS.transmutation, zonesOf)).toBe(week)
+    const week = { block: 'transmutation' as const, days: [["4 x 2k / 5'r AT sr24-26"], ['Water'], ["40' UT2 sr18-20"], [], [], [], []] }
+    expect(fitWeekToTarget(week, PHASE_TARGETS.transmutation, zonesOf, 120)).toBe(week)
   })
 })
 
@@ -446,33 +588,43 @@ describe('breaks in steady rowing', () => {
   })
 
   it('splits equal pieces already a minute apart as one stretch', () => {
-    expect(breakUpSteady("3 x 25' / 1' UT2 r18-20")).toBe("5 x 15' / 1' UT2 r18-20")
-    expect(breakUpSteady("3 x 20' / 1' UT2 r18-20")).toBe("3 x 20' / 1' UT2 r18-20")
-    expect(breakUpSteady("60' UT2 r18-20")).toBe("3 x 20' / 1' UT2 r18-20")
+    expect(breakUpSteady("3 x 25' / 1'r UT2 sr18-20")).toBe("5 x 15' / 1'r UT2 sr18-20")
+    expect(breakUpSteady("3 x 20' / 1'r UT2 sr18-20")).toBe("3 x 20' / 1'r UT2 sr18-20")
+    expect(breakUpSteady("60' UT2 sr18-20")).toBe("3 x 20' / 1'r UT2 sr18-20")
   })
 
   it('writes a long steady piece as shorter ones a minute apart', () => {
-    expect(breakUpSteady("60' UT2 r18-20", 30)).toBe("2 x 30' / 1' UT2 r18-20")
-    expect(breakUpSteady("70' UT2 r18-20", 30)).toBe("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20")
-    expect(breakUpSteady("60' UT2 r18-20 + 15' UT1 r20-22", 30)).toBe("2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22")
-    expect(breakUpSteady("90' UT2 r18-20", 45)).toBe("2 x 45' / 1' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 sr18-20", 30)).toBe("2 x 30' / 1'r UT2 sr18-20")
+    expect(breakUpSteady("70' UT2 sr18-20", 30)).toBe("2 x 25' / 1'r UT2 sr18-20 + 20' UT2 sr18-20")
+    expect(breakUpSteady("60' UT2 sr18-20 + 15' UT1 sr20-22", 30)).toBe("2 x 30' / 1'r UT2 sr18-20 + 15' UT1 sr20-22")
+    expect(breakUpSteady("90' UT2 sr18-20", 45)).toBe("2 x 45' / 1'r UT2 sr18-20")
   })
 
   it('parts steady rowing from the next piece when the two would pass the limit', () => {
-    expect(breakUpSteady("30' UT2 r18-20 + 30' UT1 r20-22", 30)).toBe("30' / 1' UT2 r18-20 + 30' UT1 r20-22")
-    expect(breakUpSteady("30' UT2 r18-20 + 4 x 1500m / 5' TR r28-30", 30)).toBe("30' / 1' UT2 r18-20 + 4 x 1500m / 5' TR r28-30")
-    expect(breakUpSteady("10' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22", 30)).toBe("10' / 1' UT2 r18-20 + 2 x 30' / 5' UT1 r20-22")
+    expect(breakUpSteady("30' UT2 sr18-20 + 30' UT1 sr20-22", 30)).toBe("30' / 1'r UT2 sr18-20 + 30' UT1 sr20-22")
+    expect(breakUpSteady("30' UT2 sr18-20 + 4 x 1500m / 5'r TR sr28-30", 30)).toBe("30' / 1'r UT2 sr18-20 + 4 x 1500m / 5'r TR sr28-30")
+    expect(breakUpSteady("10' UT2 sr18-20 + 2 x 30' / 5'r UT1 sr20-22", 30)).toBe("10' / 1'r UT2 sr18-20 + 2 x 30' / 5'r UT1 sr20-22")
   })
 
   it('leaves a session of less than an hour as written', () => {
-    for (const text of ["40' UT2 r18-20", "55' UT2 r18-20", "30' UT2 r18-20 + 15' UT1 r20-22", "45' UT2 r18-20 + 4 x 250m / 2' AN r36-38"]) {
+    for (const text of ["40' UT2 sr18-20", "55' UT2 sr18-20", "30' UT2 sr18-20 + 15' UT1 sr20-22", "45' UT2 sr18-20 + 4 x 250m / 2'r AN sr36-38"]) {
       expect(breakUpSteady(text, 30)).toBe(text)
     }
-    expect(breakUpSteady("60' UT2 r18-20", 30)).toBe("2 x 30' / 1' UT2 r18-20")
+    expect(breakUpSteady("60' UT2 sr18-20", 30)).toBe("2 x 30' / 1'r UT2 sr18-20")
+  })
+
+  it('brings the breaks into shorter sessions at a limit under twenty minutes: any of three pieces or more', () => {
+    expect([10, 15, 20, 45].map((limit) => atrUnbrokenMinutes(limit))).toEqual([30, 45, 60, 60])
+    // World Rowing's own example: four tens in place of a 40.
+    expect(breakUpSteady("40' UT2 sr18-20", 10)).toBe("4 x 10' / 1'r UT2 sr18-20")
+    expect(breakUpSteady("25' UT2 sr18-20", 10)).toBe("25' UT2 sr18-20")
+    expect(breakUpSteady("45' UT2 sr18-20", 15)).toBe("3 x 15' / 1'r UT2 sr18-20")
+    expect(breakUpSteady("40' UT2 sr18-20", 15)).toBe("40' UT2 sr18-20")
+    expect(breakUpSteady("40' UT2 sr18-20", 20)).toBe("40' UT2 sr18-20")
   })
 
   it('leaves alone what is short enough, a test, and text that is not a workout', () => {
-    for (const text of ["30' UT2 r18-20", "3 x 30' / 1' UT2 r18-20", "20' UT2 r18-20 + 4 x 2k / 5' AT r24-26", '6k test', 'Race day', 'Water']) {
+    for (const text of ["30' UT2 sr18-20", "3 x 30' / 1'r UT2 sr18-20", "20' UT2 sr18-20 + 4 x 2k / 5'r AT sr24-26", '6k test', 'Race day', 'Water']) {
       expect(breakUpSteady(text, 30)).toBe(text)
     }
   })
@@ -492,22 +644,22 @@ describe('variety in steady rowing', () => {
   const restSeconds = (text: string) => parseShorthand(text)!.reduce((sum, iv) => sum + (iv.rest.kind === 'duration' ? iv.rest.seconds : 0), 0)
 
   it('steps the rate up through each ten minutes', () => {
-    expect(varySteady("20' UT2 r18-20", 'rate')).toBe("2 x (5' r18 + 3' r20 + 2' r22) UT2")
-    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'rate')).toBe("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2")
-    expect(varySteady("3 x 25' / 1' UT2 r18-20", 'rate')).toBe("3 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2")
-    expect(varySteady("2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20", 'rate')).toBe(
-      "2 x (2 x (5' r18 + 3' r20 + 2' r22) + 5' r18) / 1' UT2 + 2 x (5' r18 + 3' r20 + 2' r22) UT2",
+    expect(varySteady("20' UT2 sr18-20", 'rate')).toBe("2 x (5' sr18 + 3' sr20 + 2' sr22) UT2")
+    expect(varySteady("3 x 30' / 1'r UT2 sr18-20", 'rate')).toBe("3 x (3 x (5' sr18 + 3' sr20 + 2' sr22)) / 1'r UT2")
+    expect(varySteady("3 x 25' / 1'r UT2 sr18-20", 'rate')).toBe("3 x (2 x (5' sr18 + 3' sr20 + 2' sr22) + 5' sr18) / 1'r UT2")
+    expect(varySteady("2 x 25' / 1'r UT2 sr18-20 + 20' UT2 sr18-20", 'rate')).toBe(
+      "2 x (2 x (5' sr18 + 3' sr20 + 2' sr22) + 5' sr18) / 1'r UT2 + 2 x (5' sr18 + 3' sr20 + 2' sr22) UT2",
     )
-    expect(varySteady("30' UT2 r18-20 + 15' UT1 r20-22", 'rate')).toBe("3 x (5' r18 + 3' r20 + 2' r22) UT2 + 15' UT1 r20-22")
+    expect(varySteady("30' UT2 sr18-20 + 15' UT1 sr20-22", 'rate')).toBe("3 x (5' sr18 + 3' sr20 + 2' sr22) UT2 + 15' UT1 sr20-22")
   })
 
   it('puts two minutes of a drill at every ten-minute mark of a piece', () => {
-    expect(varySteady("20' UT2 r18-20", 'drills')).toBe("(10' + 2' r18 [pause at body over] + 8') UT2 r18-20")
-    expect(varySteady("2 x 30' / 1' UT2 r18-20", 'drills')).toBe(
-      "(10' + 2' r18 [pause at body over] + 8' + 2' r18 [legs only] + 8' / 1' + 10' + 2' r18 [pause at half slide] + 8' + 2' r18 [feet out] + 8' / 1') UT2 r18-20",
+    expect(varySteady("20' UT2 sr18-20", 'drills')).toBe("(10' + 2' sr18 [pause at body over] + 8') UT2 sr18-20")
+    expect(varySteady("2 x 30' / 1'r UT2 sr18-20", 'drills')).toBe(
+      "(10' + 2' sr18 [pause at body over] + 8' + 2' sr18 [legs only] + 8' / 1'r + 10' + 2' sr18 [pause at half slide] + 8' + 2' sr18 [feet out] + 8' / 1'r) UT2 sr18-20",
     )
     // An hour in one piece has a drill at 10, 20, 30, 40 and 50 minutes: all five, in order.
-    const hour = parseShorthand(varySteady("60' UT2 r18-20", 'drills'))!
+    const hour = parseShorthand(varySteady("60' UT2 sr18-20", 'drills'))!
     let at = 0
     const marks: [number, string][] = []
     for (const iv of hour) {
@@ -517,20 +669,20 @@ describe('variety in steady rowing', () => {
     expect(marks).toEqual(STEADY_DRILLS.map((d, i) => [10 * (i + 1), d]))
     for (const iv of hour) expect(iv.rate).toEqual(iv.notes ? { min: 18, max: 18 } : { min: 18, max: 20 })
     // The drills carry on from where the last session stopped.
-    expect(varySteady("20' UT2 r18-20", 'drills', { firstDrill: 3 })).toContain('[feet out]')
+    expect(varySteady("20' UT2 sr18-20", 'drills', { firstDrill: 3 })).toContain('[feet out]')
   })
 
   it('sets each piece by distance, the nearest 500 m that stays within the limit', () => {
     // 2:10 per 500 m: 25 minutes is 5769 m, and 30 minutes is 6923 m, but 7 km would take 30:20.
-    expect(varySteady("3 x 25' / 1' UT2 r18-20", 'distance', { secondsPer500: 130 })).toBe("3 x 6k / 1' UT2 r18-20")
-    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'distance', { secondsPer500: 130, limitMinutes: 30 })).toBe("3 x 6.5k / 1' UT2 r18-20")
-    expect(varySteady("3 x 30' / 1' UT2 r18-20", 'distance', { secondsPer500: 130, limitMinutes: 45 })).toBe("3 x 7k / 1' UT2 r18-20")
-    expect(varySteady("45' UT2 r18-20", 'distance', { secondsPer500: 130 })).toBe('10.5k UT2 r18-20')
-    expect(varySteady("45' UT2 r18-20", 'distance')).toBe("45' UT2 r18-20")
+    expect(varySteady("3 x 25' / 1'r UT2 sr18-20", 'distance', { secondsPer500: 130 })).toBe("3 x 6k / 1'r UT2 sr18-20")
+    expect(varySteady("3 x 30' / 1'r UT2 sr18-20", 'distance', { secondsPer500: 130, limitMinutes: 30 })).toBe("3 x 6.5k / 1'r UT2 sr18-20")
+    expect(varySteady("3 x 30' / 1'r UT2 sr18-20", 'distance', { secondsPer500: 130, limitMinutes: 45 })).toBe("3 x 7k / 1'r UT2 sr18-20")
+    expect(varySteady("45' UT2 sr18-20", 'distance', { secondsPer500: 130 })).toBe('10.5k UT2 sr18-20')
+    expect(varySteady("45' UT2 sr18-20", 'distance')).toBe("45' UT2 sr18-20")
   })
 
   it('keeps the work, the rest and the zone of the row it changes', () => {
-    for (const text of ["40' UT2 r18-20", "3 x 20' / 1' UT2 r18-20", "2 x 25' / 1' UT2 r18-20 + 20' UT2 r18-20", "2 x 30' / 1' UT2 r18-20 + 15' UT1 r20-22", "45' UT2 r18-20", "3 x 22' / 1' UT2 r18-20"]) {
+    for (const text of ["40' UT2 sr18-20", "3 x 20' / 1'r UT2 sr18-20", "2 x 25' / 1'r UT2 sr18-20 + 20' UT2 sr18-20", "2 x 30' / 1'r UT2 sr18-20 + 15' UT1 sr20-22", "45' UT2 sr18-20", "3 x 22' / 1'r UT2 sr18-20"]) {
       for (const kind of ['rate', 'drills'] as const) {
         const varied = varySteady(text, kind)
         expect(varied, text).not.toBe(text)
@@ -542,7 +694,7 @@ describe('variety in steady rowing', () => {
   })
 
   it('leaves alone a session with harder work in it, a test, and text that is not a workout', () => {
-    for (const text of ["20' UT2 r18-20 + 4 x 2k / 5' AT r24-26", "20' / 1' UT2 r18-20 + 5 x 500m / 3' AN r32-34 + 15' UT2 r18-20", "2 x 20' / 5' UT1 r20-22", '2k test', 'Water', "60' UT2 r18-20 + Weights"]) {
+    for (const text of ["20' UT2 sr18-20 + 4 x 2k / 5'r AT sr24-26", "20' / 1'r UT2 sr18-20 + 5 x 500m / 3'r AN sr32-34 + 15' UT2 sr18-20", "2 x 20' / 5'r UT1 sr20-22", '2k test', 'Water', "60' UT2 sr18-20 + Weights"]) {
       expect(isPlainSteady(text), text).toBe(false)
       for (const kind of ['rate', 'drills', 'distance'] as const) expect(varySteady(text, kind, { secondsPer500: 130 })).toBe(text)
     }
@@ -584,7 +736,7 @@ describe('variety in steady rowing', () => {
   it('takes the ways in turn through a plan, and leaves the hard sessions and the test week as they were', () => {
     const plain = generateAtrPlan(base, { targets: PHASE_TARGETS, zonesOf })
     const plan = generateAtrPlan({ ...base, steadyVariety: ['rate', 'drills', 'distance'] }, { targets: PHASE_TARGETS, zonesOf })
-    const kindOf = (text: string) => (text.includes('[') ? 'drills' : text.includes('r22') ? 'rate' : /\dk /.test(text) ? 'distance' : 'plain')
+    const kindOf = (text: string) => (text.includes('[') ? 'drills' : text.includes('sr22') ? 'rate' : /\dk /.test(text) ? 'distance' : 'plain')
     expect(plan.weeks[9]).toEqual(plain.weeks[9])
     plan.weeks.slice(0, 9).forEach((week, w) => {
       const kinds: string[] = []
@@ -713,8 +865,8 @@ describe('erg session days', () => {
 
   it('gives a day with two sessions a short steady row as its second', () => {
     const week = plan([2, 1, 0, 2, 1, 1, 0]).weeks[0]
-    expect(week.days[0][1]).toBe("40' UT2 r18-20")
-    expect(week.days[3][1]).toBe("40' UT2 r18-20")
+    expect(week.days[0][1]).toBe("40' UT2 sr18-20")
+    expect(week.days[3][1]).toBe("40' UT2 sr18-20")
     expect(week.days.flat()).toHaveLength(7)
     // Seven sessions are counted as seven: two harder ones in accumulation, three after it.
     expect(week.days.filter((day) => day.some(isHard))).toHaveLength(2)
@@ -729,9 +881,9 @@ describe('erg session days', () => {
     // Monday, Wednesday and Friday, with the test on a Saturday.
     const week = plan([1, 0, 1, 0, 1, 0, 0]).weeks[9].days
     expect(week[5]).toEqual(['2k test'])
-    expect(week[4]).toEqual(["20' UT2 r18-20"])
+    expect(week[4]).toEqual(["20' UT2 sr18-20"])
     // The sharpening that belongs on the Thursday, two days before the test, is on the Wednesday.
-    expect(week[2]).toEqual(["12' / 3' AT r26-28 + 4 x 250m / 2' AN r36-38"])
+    expect(week[2]).toEqual(["12' / 3'r AT sr26-28 + 4 x 250m / 2'r AN sr36-38"])
     expect(week[1]).toEqual([])
     expect(week[3]).toEqual([])
     expect(week[6]).toEqual([])
@@ -740,27 +892,27 @@ describe('erg session days', () => {
 
 describe('rates set from the 2K race rate', () => {
   it('moves AT, TR and AN rates by the difference from 32 and leaves UT2 and UT1 alone', () => {
-    const hard = "20' UT2 r18-20 + 3 x 10' / 4' AT r24-26 + 4 x 250m / 1' AN r34-36"
+    const hard = "20' UT2 sr18-20 + 3 x 10' / 4'r AT sr24-26 + 4 x 250m / 1'r AN sr34-36"
     expect(ratesForRaceRate(hard, 32)).toBe(hard)
-    expect(ratesForRaceRate(hard, 36)).toBe("20' UT2 r18-20 + 3 x 10' / 4' AT r28-30 + 4 x 250m / 1' AN r38-40")
-    expect(ratesForRaceRate("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30", 28)).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r24-26")
-    expect(ratesForRaceRate("2' 96% AT r24 + 2' 104% AT r28", 34)).toBe("2' 96% AT r26 + 2' 104% AT r30")
+    expect(ratesForRaceRate(hard, 36)).toBe("20' UT2 sr18-20 + 3 x 10' / 4'r AT sr28-30 + 4 x 250m / 1'r AN sr38-40")
+    expect(ratesForRaceRate("2 x 20' / 5'r UT1 sr20-22 + 3 x 2' / 2'r TR sr28-30", 28)).toBe("2 x 20' / 5'r UT1 sr20-22 + 3 x 2' / 2'r TR sr24-26")
+    expect(ratesForRaceRate("2' 96% AT sr24 + 2' 104% AT sr28", 34)).toBe("2' 96% AT sr26 + 2' 104% AT sr30")
   })
 
   it('keeps the hard zones above the steady ones at a low race rate, and inside what shorthand reads at a high one', () => {
     // UT1 tops out at 22: AT, TR and AN stay two beats apart above it.
-    expect(ratesForRaceRate("3 x 10' / 4' AT r24-26 + 5 x 5' / 5' TR r28-30 + 6 x 500m / 3' AN r32-34", 24)).toBe(
-      "3 x 10' / 4' AT r22-24 + 5 x 5' / 5' TR r24-26 + 6 x 500m / 3' AN r26-28",
+    expect(ratesForRaceRate("3 x 10' / 4'r AT sr24-26 + 5 x 5' / 5'r TR sr28-30 + 6 x 500m / 3'r AN sr32-34", 24)).toBe(
+      "3 x 10' / 4'r AT sr22-24 + 5 x 5' / 5'r TR sr24-26 + 6 x 500m / 3'r AN sr26-28",
     )
-    expect(ratesForRaceRate("6 x 250m / 2' AN r38-40", 46)).toBe("6 x 250m / 2' AN r48-50")
+    expect(ratesForRaceRate("6 x 250m / 2'r AN sr38-40", 46)).toBe("6 x 250m / 2'r AN sr48-50")
   })
 
   it('gives a ladder, pyramid or castle its steps at the rower\'s rates', () => {
-    const at = parseShorthand("3 x 10' / 4' AT r28-30")!
-    expect(steppedSession(at, 'ladder', 36)).toBe("3 x 10' AT ladder: 3 x (4' UT1 r22 + 4' AT r30 + 2' TR r34) / 4'")
-    expect(steppedSession(at, 'castle', 36)).toBe("3 x 10' AT castle: 3 x (2 x (2' 96% AT r28 + 2' 104% AT r32) + 2' 96% AT r28) / 4'")
+    const at = parseShorthand("3 x 10' / 4'r AT sr28-30")!
+    expect(steppedSession(at, 'ladder', 36)).toBe("3 x 10' AT ladder: 3 x (4' UT1 sr22 + 4' AT sr30 + 2' TR sr34) / 4'r")
+    expect(steppedSession(at, 'castle', 36)).toBe("3 x 10' AT castle: 3 x (2 x (2' 96% AT sr28 + 2' 104% AT sr32) + 2' 96% AT sr28) / 4'r")
     // Left out, the rates are those of a race rate of 32.
-    expect(steppedSession(at, 'ladder')).toBe("3 x 10' AT ladder: 3 x (4' UT1 r22 + 4' AT r26 + 2' TR r30) / 4'")
+    expect(steppedSession(at, 'ladder')).toBe("3 x 10' AT ladder: 3 x (4' UT1 sr22 + 4' AT sr26 + 2' TR sr30) / 4'r")
   })
 
   it('builds the same plan for any race rate, with only the hard rates changed', () => {

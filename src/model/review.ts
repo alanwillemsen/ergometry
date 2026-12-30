@@ -96,6 +96,23 @@ export const PHASE_LABEL: Record<TrainingPhase, string> = {
   realization1k: 'Realization (1K)',
 }
 
+// ── Volume by training block ────────────────────────────────────────────────
+// A block's weekly rowing time, as a percentage of the plan's biggest week,
+// which the plan guide is given. Block periodization says volume falls from accumulation to
+// transmutation without putting a number on it, so 85% is a convention. The
+// taper has evidence: Bosquet et al.'s meta-analysis (2007, Med Sci Sports
+// Exerc 39:1358) found the largest gains from two weeks with volume cut by 41
+// to 60% and intensity and frequency left alone. 45% of the full week is 53%
+// of the transmutation week before it, a cut of 47%.
+export const PHASE_VOLUMES: Record<TrainingPhase, number> = {
+  accumulation: 100,
+  transmutation: 85,
+  realization: 45,
+  realization1k: 45,
+}
+export const PHASE_VOLUME_MIN = 10
+export const PHASE_VOLUME_MAX = 100
+
 /** What each block is, for the explanation shown when its name is tapped. */
 export const PHASE_ABOUT: Record<TrainingPhase, { length: string; aim: string }> = {
   accumulation: {
@@ -140,6 +157,45 @@ export function resolvePhaseTargets(custom: unknown): PhaseTargets {
     out[p] = ok
       ? (Object.fromEntries(TRAINING_ZONES.map((z) => [z, (row as Record<TrainingZone, number>)[z]])) as Record<TrainingZone, number>)
       : { ...PHASE_TARGETS[p] }
+  }
+  return out
+}
+
+export type PhaseVolumes = Record<TrainingPhase, number>
+
+/**
+ * Block targets a training plan sets for itself: for each block it names, the
+ * zone mix and the volume. They belong to the plan, so that the coach who
+ * writes it sets them once for everyone who follows it. A block left out, and
+ * a row that cannot be used, take the starting values.
+ */
+export type PlanTargets = Partial<Record<TrainingPhase, Record<TrainingZone, number> & { volume?: number }>>
+
+/** True when these targets come to the starting values, so a plan need not carry them. */
+export function areStartingTargets(custom: PlanTargets | null | undefined): boolean {
+  const targets = resolvePhaseTargets(custom)
+  const volumes = resolvePhaseVolumes(custom)
+  return TRAINING_PHASES.every((p) => volumes[p] === PHASE_VOLUMES[p] && TRAINING_ZONES.every((z) => targets[p][z] === PHASE_TARGETS[p][z]))
+}
+
+/** Why a block's volume cannot be used, or null when it can. */
+export function phaseVolumeError(volume: number): string | null {
+  return Number.isFinite(volume) && volume >= PHASE_VOLUME_MIN && volume <= PHASE_VOLUME_MAX
+    ? null
+    : `Volume needs a percentage from ${PHASE_VOLUME_MIN} to ${PHASE_VOLUME_MAX}.`
+}
+
+/**
+ * The volumes the plan guide uses: the plan's own for each block where it is
+ * usable, otherwise that block's default. `custom` is the plan's targets,
+ * whose rows carry the volume beside the zones.
+ */
+export function resolvePhaseVolumes(custom: unknown): PhaseVolumes {
+  const out = {} as PhaseVolumes
+  for (const p of TRAINING_PHASES) {
+    const row = (custom as Partial<Record<TrainingPhase, unknown>> | null | undefined)?.[p]
+    const volume = row && typeof row === 'object' ? (row as { volume?: unknown }).volume : undefined
+    out[p] = typeof volume === 'number' && !phaseVolumeError(volume) ? volume : PHASE_VOLUMES[p]
   }
   return out
 }

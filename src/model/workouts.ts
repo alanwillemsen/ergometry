@@ -53,16 +53,21 @@ export interface WorkoutInterval {
   // min === max. A constraint for the rower, not a model input: the predicted
   // split does not depend on it. With the split it fixes the work per stroke.
   rate?: { min: number; max: number }
-  // Optional free-form coaching note for this interval (e.g. "r22-24, neg
+  // Optional free-form coaching note for this interval (e.g. "sr22-24, neg
   // split rep 1"). Display-only — predictor and PM5 programming ignore it.
   // The rowing display scans this string for a stroke-rate pattern via
   // extractSpmRange so the live SPM colour-codes against the target.
   notes?: string
 }
 
+/** What a workout is called in the editor until it is given a name. */
+export const NEW_WORKOUT_NAME = 'New workout'
+/** What a workout built with no name is called. */
+export const UNNAMED_WORKOUT_NAME = 'Custom workout'
+
 // Pull a stroke-rate target out of a free-form notes string. Recognised
 // shapes, in priority order:
-//   1.  r22  /  r22-24  /  rate 22  /  rate 22-24   (explicit prefix)
+//   1.  sr22  /  sr22-24  /  r22  /  rate 22-24     (explicit prefix)
 //   2.  22 spm  /  22-24 spm                        (explicit suffix)
 //   3.  22-24                                       (bare hyphenated range)
 // Numbers outside the plausible SPM band [14, 50] are rejected so things
@@ -82,18 +87,18 @@ export function extractSpmRange(notes: string | undefined): { min: number; max: 
     return { min: lo, max: hi }
   }
   return (
-    tryMatch(/\br(?:ate)?\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\b/i) ??
+    tryMatch(/\b(?:sr|r(?:ate)?)\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\b/i) ??
     tryMatch(/\b(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*spm\b/i) ??
     tryMatch(/\b(\d{1,2})\s*[-–]\s*(\d{1,2})\b/)
   )
 }
 
-// Parse a rate field: "20", "18-20", "r20", "20 spm". Null when empty or not
+// Parse a rate field: "20", "18-20", "sr20", "r20", "20 spm". Null when empty or not
 // a plausible stroke rate.
 export function parseRate(text: string | undefined): { min: number; max: number } | null {
   const t = (text ?? '').trim()
   if (!t) return null
-  const m = t.match(/^r?\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:spm)?$/i)
+  const m = t.match(/^(?:sr|r)?\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?\s*(?:spm)?$/i)
   if (!m) return null
   const lo = Number(m[1])
   const hi = m[2] ? Number(m[2]) : lo

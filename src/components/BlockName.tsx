@@ -9,7 +9,7 @@ export interface BlockNameProps {
   targets: PhaseTargets
   /** Show only the initial (A, T or R), for a narrow column heading. */
   short?: boolean
-  /** Say that the target can be changed on the Profile tab (for use away from it). */
+  /** Say where the target comes from and can be changed (for use away from the plan builder). */
   editHint?: boolean
 }
 
@@ -50,7 +50,7 @@ export function BlockName({ phase, targets, short = false, editHint = false }: B
             <p>
               Target, as a share of rowing time:{' '}
               {TRAINING_ZONES.map((z) => `${targets[phase][z]}% ${z}`).join(', ')}.
-              {editHint && ' You can change it on the Profile tab.'}
+              {editHint && ' A training plan can set its own in the plan builder.'}
             </p>
             <p>
               It is one of the three blocks of block periodization (the ATR model), which splits a season into short

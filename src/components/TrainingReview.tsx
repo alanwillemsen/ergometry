@@ -593,7 +593,7 @@ export function TrainingReviewReport({
           <p className="hint">
             Every column is a percentage of rowing time and adds up to 100%. A, T and R are the accumulation,
             transmutation and realization blocks of block periodization: tap a name to read about it. The targets are
-            starting points you can change on the Profile tab.
+            your training plan's, or the starting values when it sets none.
           </p>
         </>
       ) : (

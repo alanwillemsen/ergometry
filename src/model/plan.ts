@@ -2,7 +2,7 @@ import { TRAINING_ZONES, zoneWorkSeconds, type FittedProfile, type TrainingZone 
 import { workoutCategory, type WorkoutCategory } from './category'
 import { predictForFit } from './wprime'
 import { workoutFromShorthand } from './shorthand'
-import type { TrainingPhase } from './review'
+import { PHASE_LABEL, phaseTargetError, phaseVolumeError, type PlanTargets, type TrainingPhase } from './review'
 import { workoutRestSeconds, type Workout } from './workouts'
 
 // A training plan is a table a coach keeps in a spreadsheet: one row per day,
@@ -89,6 +89,8 @@ export interface PlanDay {
 export interface TrainingPlan {
   /** In date order, one entry per day the plan has a row for. */
   days: PlanDay[]
+  /** The block targets the plan sets for itself, when it has a targets table. */
+  targets?: PlanTargets
 }
 
 export interface PlanParseResult {
@@ -277,8 +279,20 @@ function spacedRows(text: string): string[][] | null {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '')
   if (lines.some((l) => readRawDate(l.split(/[,;]/)[0]))) return null
   if (!lines.some((l) => leadingDate(l))) return null
+  let inTargets = false
   return lines.map((line) => {
     const lead = leadingDate(line)
+    if (!lead) {
+      // The targets table: its heading, then a block and its numbers on each line.
+      const heading = /^(?:block\s+)?targets?\s+(.*)$/i.exec(line)
+      if (heading) {
+        inTargets = true
+        return ['Targets', ...heading[1].replace(/\s*%/g, '').split(/\s+/)]
+      }
+      const numbers = inTargets ? /^(.+?)((?:\s+\d+(?:\.\d+)?\s*%?)+)$/.exec(line) : null
+      if (numbers && readBlock(numbers[1])) return [numbers[1].trim(), ...numbers[2].match(/\d+(?:\.\d+)?/g)!]
+    }
+    inTargets = false
     // A heading, or a session carrying on the day above.
     if (!lead) return HEADER_RE.test(line) ? line.split(/\s+/) : ['', '', line]
     const m = /^(\S+)(?:\s+(.*))?$/.exec(lead.rest)
@@ -286,6 +300,65 @@ function spacedRows(text: string): string[][] | null {
     const sessions = (hasBlock ? m[2] ?? '' : lead.rest).split(/\s{2,}/).filter((c) => c !== '')
     return [lead.date, hasBlock ? m[1] : '', ...sessions]
   })
+}
+
+// ── A plan's own block targets ──────────────────────────────────────────────
+// A plan may open with a small table that sets its block targets, above the
+// header of its days:
+//
+//   Targets        UT2 %  UT1 %  AT %  TR %  AN %  Volume %
+//   Accumulation   75     15     7     2     1     100
+//   Transmutation  60     15     15    7     3     85
+//
+// The zone columns are shares of rowing time and add up to 100. Volume is the
+// block's week as a percentage of the plan's biggest week, and may be left
+// out. A block with no row keeps the starting values, and so does a row that
+// cannot be used, which is reported.
+
+const TARGET_HEAD_RE = /^(?:block\s+)?targets?$/i
+
+function targetColumn(cell: string): TrainingZone | 'volume' | null {
+  const word = cell.trim().replace(/\s*%$/, '').toLowerCase()
+  if (/^vol(?:ume)?$/.test(word)) return 'volume'
+  return TRAINING_ZONES.find((z) => z.toLowerCase() === word) ?? null
+}
+
+/** The targets table above a plan's days, and the rows without it. */
+function takeTargets(rows: string[][], errors: string[]): { targets?: PlanTargets; rows: string[][] } {
+  const at = rows.findIndex((r) => TARGET_HEAD_RE.test(r.find((c) => c !== '') ?? ''))
+  if (at < 0 || rows.slice(0, at).some((r) => r.some((c) => readRawDate(c)))) return { rows }
+  const head = rows[at]
+  const nameCol = head.findIndex((c) => c !== '')
+  const columns = head.map((c, i) => (i === nameCol ? null : targetColumn(c)))
+  const complete = TRAINING_ZONES.every((z) => columns.includes(z))
+  if (!complete) errors.push('The targets table needs a column for each of UT2, UT1, AT, TR and AN.')
+  const targets: PlanTargets = {}
+  let end = at + 1
+  for (; end < rows.length; end++) {
+    const block = readBlock(rows[end][nameCol] ?? '')
+    if (!block) break
+    if (!complete) continue
+    const read = (key: TrainingZone | 'volume') => {
+      const cell = (rows[end][columns.indexOf(key)] ?? '').replace(/\s*%$/, '').trim()
+      return cell === '' ? NaN : Number(cell)
+    }
+    const zones = Object.fromEntries(TRAINING_ZONES.map((z) => [z, read(z)])) as Record<TrainingZone, number>
+    const mixError = phaseTargetError(zones)
+    if (mixError) {
+      errors.push(`Targets for ${PHASE_LABEL[block]}: ${mixError} The starting values are used.`)
+      continue
+    }
+    const volume = columns.includes('volume') ? read('volume') : NaN
+    if (Number.isNaN(volume)) targets[block] = zones
+    else if (phaseVolumeError(volume)) {
+      errors.push(`Targets for ${PHASE_LABEL[block]}: ${phaseVolumeError(volume)} The starting value is used.`)
+      targets[block] = zones
+    } else targets[block] = { ...zones, volume }
+  }
+  return {
+    targets: Object.keys(targets).length > 0 ? targets : undefined,
+    rows: [...rows.slice(0, at), ...rows.slice(end)],
+  }
 }
 
 /**
@@ -296,12 +369,14 @@ function spacedRows(text: string): string[][] | null {
  * column is the date and the second is the block if it holds block names.
  * A row with no date carries on the day above it. A blank block cell keeps
  * the block of the row above, so the block need only be written where it
- * changes.
+ * changes. A targets table above the days sets the plan's own block targets.
  */
 export function parsePlanText(text: string, options: PlanParseOptions = {}): PlanParseResult {
   const errors: string[] = []
-  const rows = spacedRows(text) ?? parseTable(text)
-  if (rows.length === 0) return { plan: { days: [] }, errors }
+  const all = spacedRows(text) ?? parseTable(text)
+  const { targets, rows } = takeTargets(all, errors)
+  const withTargets = (days: PlanDay[]): TrainingPlan => (targets ? { days, targets } : { days })
+  if (rows.length === 0) return { plan: withTargets([]), errors }
 
   let dateCol = 0
   let blockCol = -1
@@ -338,7 +413,7 @@ export function parsePlanText(text: string, options: PlanParseOptions = {}): Pla
   const order = numericDayFirst(raws, options.dayFirst ?? localeDayFirst())
   if (order === 'conflict') {
     errors.push('The dates are written both day-first and month-first. Use one order, or write them as 2027-01-31.')
-    return { plan: { days: [] }, errors }
+    return { plan: withTargets([]), errors }
   }
 
   const today = todayIso(options.today)
@@ -348,7 +423,8 @@ export function parsePlanText(text: string, options: PlanParseOptions = {}): Pla
   let lastIso: string | null = null
 
   body.forEach((row, idx) => {
-    const rowNumber = idx + (isHeader ? headAt + 2 : 1)
+    // Counted as in the sheet, where the targets table is above these rows.
+    const rowNumber = idx + (isHeader ? headAt + 2 : 1) + (all.length - rows.length)
     const dateCell = row[dateCol] ?? ''
     const raw = raws[idx]
     if (dateCell !== '' && !raw) {
@@ -415,7 +491,7 @@ export function parsePlanText(text: string, options: PlanParseOptions = {}): Pla
   })
 
   const days = [...byDate.values()].sort((a, b) => (a.date < b.date ? -1 : 1))
-  return { plan: { days }, errors }
+  return { plan: withTargets(days), errors }
 }
 
 // ── Weeks ───────────────────────────────────────────────────────────────────
@@ -512,13 +588,15 @@ export function sessionLoad(workout: Workout, fit: FittedProfile): SessionLoad |
 export interface WeekLoad {
   zones: Record<TrainingZone, number>
   workSeconds: number
+  /** Metres rowed in that work time, at this rower's predicted splits. */
+  meters: number
   /** Sessions read as workouts, and those kept as plain text (not counted above). */
   workouts: number
   other: number
 }
 
 export function weekLoad(week: PlanWeek, loadOf: (s: PlanSession) => SessionLoad | null): WeekLoad {
-  const out: WeekLoad = { zones: { UT2: 0, UT1: 0, AT: 0, TR: 0, AN: 0 }, workSeconds: 0, workouts: 0, other: 0 }
+  const out: WeekLoad = { zones: { UT2: 0, UT1: 0, AT: 0, TR: 0, AN: 0 }, workSeconds: 0, meters: 0, workouts: 0, other: 0 }
   for (const day of week.days) {
     for (const s of day?.sessions ?? []) {
       const load = s.workout ? loadOf(s) : null
@@ -529,6 +607,7 @@ export function weekLoad(week: PlanWeek, loadOf: (s: PlanSession) => SessionLoad
       out.workouts++
       for (const z of TRAINING_ZONES) out.zones[z] += load.zones[z]
       out.workSeconds += TRAINING_ZONES.reduce((sum, z) => sum + load.zones[z], 0)
+      out.meters += load.meters
     }
   }
   return out
@@ -540,6 +619,19 @@ export function hoursMinutes(seconds: number): string {
   const m = Math.round(seconds / 60)
   if (m < 60) return `${m} min`
   return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`
+}
+
+/**
+ * One amount as a whole percentage of the biggest there is, for the length of
+ * a bar drawn against it. With nothing to compare it with, the bar is full.
+ */
+export function barPercent(part: number, biggest: number): number {
+  return biggest > 0 ? Math.max(0, Math.min(100, Math.round((part / biggest) * 100))) : 100
+}
+
+/** A distance in kilometres: to a tenth, or whole from ten up. */
+export function kilometres(meters: number): string {
+  return `${(meters / 1000).toFixed(meters >= 9950 ? 0 : 1)} km`
 }
 
 /** Whole percentages that add up to 100 (largest remainders get the spare points). */
@@ -570,11 +662,11 @@ const EXAMPLE_WEEKS: { block: string; days: string[][] }[] = [
   {
     block: 'Accumulation',
     days: [
-      ["3 x 30' / 1' UT2 r18-20", 'Weights'],
-      ["2 x 20' / 5' UT1 r20-22"],
-      ["60' UT2 r18-20"],
-      ["3 x 12' / 4' AT r24-26", 'Weights'],
-      ["3 x 30' / 1' UT2 r18-20"],
+      ["3 x 30' / 1'r UT2 sr18-20", 'Weights'],
+      ["2 x 20' / 5'r UT1 sr20-22"],
+      ["60' UT2 sr18-20"],
+      ["3 x 12' / 4'r AT sr24-26", 'Weights'],
+      ["3 x 30' / 1'r UT2 sr18-20"],
       ['Water: 16 km steady'],
       ['Rest'],
     ],
@@ -582,11 +674,11 @@ const EXAMPLE_WEEKS: { block: string; days: string[][] }[] = [
   {
     block: 'Accumulation',
     days: [
-      ["3 x 30' / 1' UT2 r18-20", 'Weights'],
-      ["3 x 20' / 5' UT1 r20-22"],
-      ["70' UT2 r18-20"],
-      ["4 x 10' / 3' AT r24-26", 'Weights'],
-      ["3 x 30' / 1' UT2 r18-20"],
+      ["3 x 30' / 1'r UT2 sr18-20", 'Weights'],
+      ["3 x 20' / 5'r UT1 sr20-22"],
+      ["70' UT2 sr18-20"],
+      ["4 x 10' / 3'r AT sr24-26", 'Weights'],
+      ["3 x 30' / 1'r UT2 sr18-20"],
       ['Water: 18 km steady'],
       ['Rest'],
     ],
@@ -594,23 +686,23 @@ const EXAMPLE_WEEKS: { block: string; days: string[][] }[] = [
   {
     block: 'Transmutation',
     days: [
-      ["3 x 20' / 1' UT2 r18-20", 'Weights'],
-      ["4 x 2k / 5' AT r24-26"],
-      ["60' UT2 r18-20"],
-      ["5 x 5' / 5' TR r28-30"],
-      ["2 x 20' / 5' UT1 r20-22"],
-      ["8 x 500m / 2' AN r32-34"],
+      ["3 x 20' / 1'r UT2 sr18-20", 'Weights'],
+      ["4 x 2k / 5'r AT sr24-26"],
+      ["60' UT2 sr18-20"],
+      ["5 x 5' / 5'r TR sr28-30"],
+      ["2 x 20' / 5'r UT1 sr20-22"],
+      ["8 x 500m / 2'r AN sr32-34"],
       ['Rest'],
     ],
   },
   {
     block: 'Realization',
     days: [
-      ["45' UT2 r18-20"],
-      ["4 x 1k / 5' TR r30-32"],
-      ["40' UT2 r18-20"],
-      ["6 x 250m / 2' AN r36-38"],
-      ["30' UT2 r18-20"],
+      ["45' UT2 sr18-20"],
+      ["4 x 1k / 5'r TR sr30-32"],
+      ["40' UT2 sr18-20"],
+      ["6 x 250m / 2'r AN sr36-38"],
+      ["30' UT2 sr18-20"],
       ['2k test'],
       ['Rest'],
     ],

@@ -1,14 +1,29 @@
 import { useCallback, useMemo, useState } from 'react'
-import { TRAINING_ZONES, type FittedProfile, type TrainingZone } from '../model/pacing'
-import { hoursMinutes, localDate, parsePlanText, sessionLoad, todayIso, type PlanSession, type SessionLoad } from '../model/plan'
-import { applySwaps, liveSwaps, sessionAlternatives, swapKey, swapOut, undoSwap, type AlternativeKind, type Swaps } from '../model/planAdapt'
-import { sessionName, splitTitle, workoutFromShorthand } from '../model/shorthand'
+import type { FittedProfile } from '../model/pacing'
+import { hoursMinutes, kilometres, localDate, parsePlanText, sessionLoad, todayIso, type PlanSession, type SessionLoad } from '../model/plan'
+import {
+  applySwaps,
+  changedNames,
+  editSwap,
+  liveSwaps,
+  plannedText,
+  sessionAlternatives,
+  swapKey,
+  swapOut,
+  undoSwap,
+  zoneMinutes,
+  type AlternativeKind,
+  type Swaps,
+} from '../model/planAdapt'
+import { splitTitle, workoutFromShorthand } from '../model/shorthand'
 import { savedSwaps, storeSwaps } from '../lib/planSwapsState'
+import { PlanSessionDialog } from './PlanSessionDialog'
 
 // One session of the plan, and what the rower can row in its place: similar
 // workouts (the same work rowed another way, or one of their own saved
-// workouts of the same kind), and for a hard session an easy day. Opened from
-// the session itself, so it is there whichever calendar the rower came by.
+// workouts of the same kind), their own edit of it, and for a hard session an
+// easy day. Opened from the session itself, so it is there whichever calendar
+// the rower came by.
 
 const KIND_LABEL: Record<AlternativeKind, string> = {
   ladder: 'Ladder',
@@ -31,15 +46,9 @@ const KIND_HINT: Record<AlternativeKind, string> = {
   saved: '',
 }
 
-const km = (meters: number) => `${(meters / 1000).toFixed(meters >= 9950 ? 0 : 1)} km`
+const km = kilometres
 const dayLong = (iso: string) =>
   localDate(iso).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
-/** A session's time in each zone it has any of: "12 min UT1, 12 min AT, 6 min TR". */
-const zoneMinutes = (zones: Record<TrainingZone, number>) =>
-  TRAINING_ZONES.filter((z) => Math.round(zones[z] / 60) > 0)
-    .map((z) => `${Math.round(zones[z] / 60)} min ${z}`)
-    .join(', ')
-
 export interface SessionAlternativesProps {
   fit: FittedProfile
   planText: string
@@ -80,6 +89,30 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
     onChanged(applySwaps(coachPlan, next).days.find((d) => d.date === date)?.sessions[index] ?? null)
   }
 
+  // The rower's own edit of the session, made in the workout editor over this dialog's place.
+  const [editing, setEditing] = useState(false)
+  const canEdit = !!found && date >= today
+  const editButton = (
+    <button type="button" className="view-secondary-btn" onClick={() => setEditing(true)}>
+      Edit this session
+    </button>
+  )
+  if (editing && found && canEdit) {
+    const { session } = found
+    return (
+      <PlanSessionDialog
+        start="editor"
+        text={session.text}
+        place={dayLong(date)}
+        fit={fit}
+        raceRate={raceRate}
+        planned={paceText(plannedText(swaps, date, index, session))}
+        onUse={(text) => save(editSwap(liveSwaps(swaps, today), date, index, session, text))}
+        onClose={() => setEditing(false)}
+      />
+    )
+  }
+
   const body = () => {
     if (!found) return <p>This session is no longer on your plan.</p>
     const { session, load, hard, similar, swap } = found
@@ -87,9 +120,10 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
     if (session.swappedFrom) {
       const key = swapKey(date, index, session.swappedFrom)
       const without = undoSwap(swaps, date, index, session)
+      const names = changedNames(session)
       return (
         <>
-          <p className="plan-swap-what">{shown}</p>
+          <p className="plan-swap-what">{names.now}</p>
           <p>
             {session.sameWork
               ? 'This is the workout you chose in place of the planned one:'
@@ -99,9 +133,10 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
                   ? `This is the easy row you swapped in. The planned session has moved to ${dayLong(session.movedTo)}:`
                   : 'This is the easy row you swapped in. The planned session is dropped, not moved to a later day:'}
           </p>
-          <p className="plan-swap-what">{sessionName(session.swappedFrom)}</p>
+          <p className="plan-swap-what">{names.was}</p>
           <div className="leave-prompt-actions">
             <button type="button" className="leave-prompt-save" onClick={() => save(without)}>Put the planned session back</button>
+            {canEdit && editButton}
             {session.movedTo && (
               <button type="button" className="view-secondary-btn" onClick={() => save({ ...without, [key]: { text: session.text } })}>
                 Drop the hard session instead of moving it
@@ -115,11 +150,8 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
     return (
       <>
         <p className="plan-swap-what">{shown}</p>
-        {/* With nothing similar to offer the heading goes too, so the dialog
-            opens on what it can do. It says so only when there is nothing else. */}
-        {similar.length === 0 ? (
-          !swap && <p>There is no similar or alternate workout to offer for this session.</p>
-        ) : (
+        {/* With nothing similar to offer the heading goes too, so the dialog opens on what it can do. */}
+        {similar.length > 0 && (
           <>
             <h4 className="plan-alt-heading">Similar workouts</h4>
             <p>
@@ -154,6 +186,9 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
             </ul>
           </>
         )}
+        <h4 className="plan-alt-heading">Edit it yourself</h4>
+        <p>Take a rep off, lengthen the rests or change a target. The editor says how far that is from what was planned.</p>
+        <div className="leave-prompt-actions">{editButton}</div>
         {swap && (
           <>
             <h4 className="plan-alt-heading">An easy day instead</h4>
@@ -191,7 +226,7 @@ export function SessionAlternatives({ fit, planText, library, date, index, onCha
         aria-labelledby="plan-alt-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 id="plan-alt-title">Similar or alternate workouts</h3>
+        <h3 id="plan-alt-title">Change session</h3>
         {body()}
         <p>Only your own plan changes, and you can put it back.</p>
         <div className="leave-prompt-actions">

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react'
 import { TRAINING_ZONES, type FittedProfile, type TrainingZone } from '../model/pacing'
-import { PHASE_LABEL, TRAINING_PHASES, type PhaseTargets, type TrainingPhase } from '../model/review'
-import { addDays, daysBetween, hoursMinutes, isIsoDate, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
-import { workoutFromShorthand } from '../model/shorthand'
+import { PHASE_LABEL, resolvePhaseTargets, resolvePhaseVolumes, TRAINING_PHASES, type TrainingPhase } from '../model/review'
+import { addDays, barPercent, daysBetween, hoursMinutes, isIsoDate, kilometres, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
+import { readShorthand, workoutFromShorthand } from '../model/shorthand'
 import { DEFAULT_RACE_RATE } from '../model/strokeRate'
 import {
   ATR_BACK_PAIN_PIECE_MINUTES,
@@ -18,16 +18,21 @@ import {
   ATR_MAX_WEEKS,
   ATR_MIN_SESSIONS,
   ATR_MIN_WEEKS,
+  ATR_MIN_WEEK_MINUTES,
   atrCycles,
   atrMidTests,
   atrRecommendedCycleWeeks,
+  atrUnbrokenMinutes,
+  atrWeekRoomMinutes,
   ATR_USUAL_CYCLE_WEEKS,
   builderToText,
   emptyWeek,
   generateAtrPlan,
   hasSessions,
+  metresAMinute,
   STEADY_VARIATIONS,
   STEPPED_SHAPES,
+  ZONE_SAMPLE_PIECE,
   type AtrOptions,
   type BuilderPlan,
   type BuilderWeek,
@@ -37,6 +42,10 @@ import {
   type SteppedShape,
 } from '../model/planBuilder'
 import { SessionChip, ShareBar } from './TrainingPlanView'
+import { BlockTargets } from './BlockTargets'
+import { PlanSessionDialog } from './PlanSessionDialog'
+import { ShorthandTerm } from './ShorthandHelp'
+import type { EditableInterval } from './WorkoutBuilder'
 import { IsoDateInput } from './IsoDateInput'
 import { checkPlan, type PlanFlag } from '../model/planCheck'
 import { HIGH_MIN_SECONDS, MAX_HARD_PER_7_DAYS, THRESHOLD_MIN_SECONDS } from '../model/review'
@@ -44,11 +53,12 @@ import { Term } from './Term'
 
 export interface PlanBuilderProps {
   fit: FittedProfile | null
-  targets: PhaseTargets
-  /** The plan to start from: the current one, or empty weeks. */
+  /** The plan to start from: the current one, with any block targets of its own, or empty weeks. */
   initial: BuilderPlan
-  /** Session texts offered as the coach types: their saved workouts as shorthand. */
+  /** The coach's saved workouts as lines of a plan, each under its name, to choose a session from. */
   library: string[]
+  /** Keep a workout built for a session in the library as well. Left out = not offered. */
+  onSaveWorkout?: (name: string, intervals: EditableInterval[], maxRedline: number) => void
   /** Save the plan. May resolve to an error message, in which case the builder stays open. */
   onSave: (text: string) => Promise<string | null> | void
   /** What the save button says; the default is "Save plan". */
@@ -86,12 +96,19 @@ const HARD_VARIETY_LABELS: [SteppedShape, string][] = [
   ['castle', 'Castles'],
 ]
 
+/** Sessions on offer beside the library: the tests, and two that are not erg work. */
 const ALWAYS_OFFERED = ['2k test', '6k test', '1k test', 'Weights', 'Rest']
 
 /** What one session text is: a workout (with this rower's load), or plain text. */
 interface Reading {
   isWorkout: boolean
   load: SessionLoad | null
+  /**
+   * The short name the calendar lists a long line under, when the line has no
+   * name of its own. Null for a line with a name, which is there to read in
+   * the box, and for a plain line, which is listed as written.
+   */
+  listedAs: string | null
 }
 
 // Each distinct text is read and paced once per profile, however often the
@@ -107,7 +124,11 @@ function readSession(text: string, fit: FittedProfile | null): Reading {
   let r = map.get(key)
   if (!r) {
     const workout = workoutFromShorthand(key)
-    r = { isWorkout: !!workout, load: workout && fit ? sessionLoad(workout, fit) : null }
+    r = {
+      isWorkout: !!workout,
+      load: workout && fit ? sessionLoad(workout, fit) : null,
+      listedAs: workout && readShorthand(key)?.title == null && workout.name !== key.replace(/\s+/g, ' ') ? workout.name : null,
+    }
     map.set(key, r)
   }
   return r
@@ -152,10 +173,13 @@ function cycleText(guide: AtrOptions): string {
   return `${cycles.length} cycles. ${ends} Weeks: ${cycles.map(one).join('; then ')}.`
 }
 
-export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel = 'Save plan', onDelete, onCancel, raceRate = DEFAULT_RACE_RATE, now }: PlanBuilderProps) {
+export function PlanBuilder({ fit, initial, library, onSaveWorkout, onSave, saveLabel = 'Save plan', onDelete, onCancel, raceRate = DEFAULT_RACE_RATE, now }: PlanBuilderProps) {
   const [plan, setPlan] = useState<BuilderPlan>(initial)
   const [opened] = useState(() => builderToText(initial))
   const dirty = builderToText(plan) !== opened
+  // What each block aims for and how big its weeks are: the plan's own, or the starting values.
+  const targets = useMemo(() => resolvePhaseTargets(plan.targets), [plan.targets])
+  const volumes = useMemo(() => resolvePhaseVolumes(plan.targets), [plan.targets])
 
   // The guide's answers. It starts as ten weeks: from the coming Monday
   // (today, on a Monday) to the Saturday of the tenth week. The longest cycle is the guide's own suggestion
@@ -184,16 +208,71 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const sessionDays = guide.sessionDays ?? []
   const sessionsAWeek = sessionDays.reduce((sum, n) => sum + n, 0)
   const secondDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => sessionDays[d] > 1)
+  // The blocks the plan will have, and the one with the biggest weeks.
+  const guideBlocks: TrainingPhase[] = ['accumulation', 'transmutation', guide.finalDay === '1k test' || guide.finalDay === '1k race' ? 'realization1k' : 'realization']
+  const biggest = guideBlocks.reduce((a, b) => (volumes[b] > volumes[a] ? b : a))
+  // Metres a minute in each zone at this rower's paces, which turn rowing time into distance.
+  const speeds = useMemo(() => {
+    if (!fit) return null
+    const out = {} as Record<TrainingZone, number>
+    for (const z of TRAINING_ZONES) {
+      const load = readSession(ZONE_SAMPLE_PIECE[z], fit).load
+      if (!load || !(load.workSeconds > 0)) return null
+      out[z] = load.meters / (load.workSeconds / 60)
+    }
+    return out
+  }, [fit])
+  /** Metres in that many minutes of a block's rowing, at its zone mix. */
+  const metresOf = (minutes: number, p: TrainingPhase) => (speeds ? minutes * metresAMinute(targets[p], speeds) : NaN)
+  // The plan's biggest week, as typed in kilometres or hours: the same thing
+  // at the rower's paces. How much to row is the coach's call, so the box
+  // starts empty: the sessions only set the most it can be.
+  const [weekUnit, setWeekUnit] = useState<'km' | 'hours'>('km')
+  // Kept in the unit it was typed in, so a look at the other unit and back changes nothing.
+  const [weekTyped, setWeekTyped] = useState<{ value: number; km: boolean } | undefined>(undefined)
+  const inKm = weekUnit === 'km' && speeds !== null
+  const trainingDays = sessionDays.filter((n) => n > 0).length
+  const weekRoom = atrWeekRoomMinutes(sessionsAWeek, trainingDays, guide.maxSessionMinutes!, guide.maxPieceMinutes!)
+  /** Minutes of the biggest week as the number for the box: whole kilometres, or hours to the quarter. */
+  const inUnit = (minutes: number, km = inKm) => (km ? Math.round(metresOf(minutes, biggest) / 1000) : Math.round(minutes / 15) / 4)
+  const weekMinutes =
+    weekTyped === undefined
+      ? NaN
+      : Math.round(weekTyped.km && speeds ? (weekTyped.value * 1000) / metresAMinute(targets[biggest], speeds) : weekTyped.value * 60)
+  const weekOk = weekMinutes >= ATR_MIN_WEEK_MINUTES && weekMinutes <= weekRoom
+  // The number in the box: what was typed, or the same volume as a round number in the other unit.
+  const weekShown = weekTyped !== undefined && weekTyped.km === inKm ? weekTyped.value : inUnit(weekMinutes)
+  /** Rowing time with its distance, or the distance with its time, whichever the coach is working in. */
+  const volumeText = (minutes: number, p: TrainingPhase): [string, string | null] => {
+    const time = hoursMinutes(minutes * 60)
+    if (!speeds) return [time, null]
+    const distance = kilometres(metresOf(minutes, p))
+    return inKm ? [distance, time] : [time, distance]
+  }
+  /** The biggest week in the unit being typed, with the other in brackets. */
+  const bothUnits = (minutes: number) => {
+    const [main, other] = volumeText(minutes, biggest)
+    return other ? `${main} (${other})` : main
+  }
+  // The rowing in a week of a block, to the five minutes the guide works in.
+  const blockMinutes = (p: TrainingPhase) => Math.round((weekMinutes * volumes[p]) / 100 / 5) * 5
   const setDay = (day: number, sessions: number) =>
     setAnswers({ ...answers, sessionDays: [0, 1, 2, 3, 4, 5, 6].map((d) => (d === day ? sessions : sessionDays[d] ?? 0)) })
   // The row for second sessions is shown once it is asked for, or in use.
   const [secondsOpen, setSecondsOpen] = useState(false)
+  // The dates and the longest cycle settle how the weeks are laid out.
+  const layoutOk = weeksOk && guide.cycleWeeks! >= ATR_MIN_WEEKS && guide.cycleWeeks! <= ATR_MAX_CYCLE_WEEKS
+  const slotOk = guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES
+  const pieceOk = guide.maxPieceMinutes! >= ATR_MIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES
   const guideOk =
-    weeksOk &&
-    guide.cycleWeeks! >= ATR_MIN_WEEKS && guide.cycleWeeks! <= ATR_MAX_CYCLE_WEEKS &&
+    layoutOk &&
     sessionsAWeek >= ATR_MIN_SESSIONS &&
-    guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES &&
-    guide.maxPieceMinutes! >= ATR_MIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES
+    slotOk &&
+    pieceOk &&
+    // Without a profile the weeks are not fitted, so the size of a week has nothing to hold up.
+    (weekOk || !fit)
+  // The session whose dialog is open: the library to choose from, or the workout editor.
+  const [dialog, setDialog] = useState<{ w: number; d: number; i: number; start: 'library' | 'editor' } | null>(null)
   const [copied, setCopied] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -219,7 +298,9 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const fill = () => {
     if (!guideOk) return
     if (hasSessions(plan) && !confirm('Replace the sessions below with a new plan from the guide?')) return
-    setPlan(generateAtrPlan({ ...guide, raceRate }, fit ? { targets, zonesOf: (text) => readSession(text, fit).load?.zones ?? null } : undefined))
+    const filled = generateAtrPlan({ ...guide, weekMinutes, raceRate }, fit ? { targets, volumes, zonesOf: (text) => readSession(text, fit).load?.zones ?? null } : undefined)
+    // The plan keeps the block targets it has.
+    setPlan(plan.targets ? { ...filled, targets: plan.targets } : filled)
   }
 
   const cancel = () => {
@@ -236,6 +317,16 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
       // Clipboard refused: nothing to show, the button simply does not change.
     }
   }
+
+  // Each week's erg work in seconds. The biggest, and the largest volume the plan's
+  // blocks aim for, are what a week's bars are drawn against, so a taper week's are visibly shorter.
+  const workOf = (week: BuilderWeek) =>
+    week.days.flat().reduce((sum, text) => {
+      const load = text.trim() === '' ? null : read(text).load
+      return sum + (load ? TRAINING_ZONES.reduce((s, z) => s + load.zones[z], 0) : 0)
+    }, 0)
+  const biggestWork = Math.max(0, ...plan.weeks.map(workOf))
+  const topVolume = Math.max(0, ...plan.weeks.flatMap((week) => (week.block ? [volumes[week.block]] : [])))
 
   // Hard sessions too close together or too many in a week, by the Review tab's rules.
   const flags = useMemo(() => (fit ? checkPlan(plan, (text) => readSession(text, fit).load?.zones ?? null) : []), [plan, fit])
@@ -298,7 +389,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             <span>Each earlier cycle ends on</span>
             <select
               value={guide.midTest}
-              disabled={!guideOk || atrCycles(guide.weeks, guide.cycleWeeks).length === 1}
+              disabled={!layoutOk || atrCycles(guide.weeks, guide.cycleWeeks).length === 1}
               onChange={(e) => setAnswers({ ...answers, midTest: e.target.value as MidTest })}
             >
               <option value="alternate">A test, 2K and 6K in turn</option>
@@ -308,7 +399,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </select>
           </label>
         </div>
-        {guideOk ? (
+        {layoutOk ? (
           <p className="plan-guide-layout">
             {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}
             {answers.cycleWeeks === undefined && guide.weeks > ATR_MAX_CYCLE_WEEKS &&
@@ -322,11 +413,11 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
                 ? `The guide needs at least ${ATR_MIN_WEEKS} weeks, counting the week of the first day and the week of the final day. Move one of the dates.`
                 : weeks > ATR_MAX_WEEKS
                   ? `That is ${weeks} weeks. The guide lays out ${ATR_MAX_WEEKS} at most: move the first day later, or plan the year in two parts.`
-                  : `Check the numbers: longest cycle ${ATR_MIN_WEEKS} to ${ATR_MAX_CYCLE_WEEKS} weeks, at least ${ATR_MIN_SESSIONS} sessions a week, longest session ${ATR_MIN_SESSION_MINUTES} to ${ATR_MAX_SESSION_MINUTES} minutes, longest piece ${ATR_MIN_PIECE_MINUTES} to ${ATR_MAX_PIECE_MINUTES}.`}
+                  : `The longest cycle is ${ATR_MIN_WEEKS} to ${ATR_MAX_CYCLE_WEEKS} weeks.`}
           </p>
         )}
 
-        <h4 className="plan-guide-heading">Each week</h4>
+        <h4 className="plan-guide-heading">Schedule</h4>
         <div className="plan-guide-fields">
           <fieldset className="plan-guide-days">
             <legend>Erg session days</legend>
@@ -382,23 +473,110 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
               min={ATR_MIN_SESSION_MINUTES}
               max={ATR_MAX_SESSION_MINUTES}
               step={5}
+              aria-invalid={slotOk ? undefined : true}
               value={isNaN(guide.maxSessionMinutes!) ? '' : guide.maxSessionMinutes}
               onChange={(e) => setAnswers({ ...answers, maxSessionMinutes: number(e.target.value) })}
             />
           </label>
+        </div>
+        {slotOk ? (
+          <p className="hint">First stroke to last, rests included: the erg time to book.</p>
+        ) : (
+          <p className="error">The longest session is {ATR_MIN_SESSION_MINUTES} to {ATR_MAX_SESSION_MINUTES} minutes.</p>
+        )}
+
+        <h4 className="plan-guide-heading">Weekly volume</h4>
+        <div className="plan-guide-fields">
+          <div className="field plan-guide-volume">
+            <label htmlFor="plan-max-volume">Max weekly volume</label>
+            <div className="plan-guide-volume-row">
+              <input
+                id="plan-max-volume"
+                type="number"
+                min={Number.isFinite(inUnit(ATR_MIN_WEEK_MINUTES)) ? inUnit(ATR_MIN_WEEK_MINUTES) : undefined}
+                max={Number.isFinite(inUnit(weekRoom)) ? inUnit(weekRoom) : undefined}
+                step={inKm ? 1 : 0.25}
+                inputMode="decimal"
+                disabled={!fit}
+                aria-invalid={fit && weekTyped !== undefined && !weekOk ? true : undefined}
+                value={Number.isFinite(weekShown) ? weekShown : ''}
+                onChange={(e) => setWeekTyped({ value: number(e.target.value), km: inKm })}
+              />
+              <div className="plan-unit" role="group" aria-label="Unit of the max weekly volume">
+                <button type="button" aria-pressed={inKm} disabled={!speeds} onClick={() => setWeekUnit('km')}>km</button>
+                <button type="button" aria-pressed={!inKm} disabled={!fit} onClick={() => setWeekUnit('hours')}>hours</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        {!fit ? (
+          <p className="hint">Needs a profile: add a 2K on the Profile tab and the guide fits each week to its block's volume.</p>
+        ) : weekTyped === undefined ? (
+          <p className="hint">
+            Enter the rowing in the plan's biggest week, rests not counted. Each block's weeks are a percentage of it.
+          </p>
+        ) : !Number.isFinite(weekRoom) || sessionsAWeek < ATR_MIN_SESSIONS ? null : !weekOk ? (
+          <p className="error">
+            {!Number.isFinite(weekMinutes)
+              ? `Enter the max weekly volume, in ${inKm ? 'kilometres' : 'hours'}.`
+              : weekMinutes < ATR_MIN_WEEK_MINUTES
+                ? `The max weekly volume is at least ${bothUnits(ATR_MIN_WEEK_MINUTES)}.`
+                : `${sessionsAWeek} sessions of up to ${guide.maxSessionMinutes} minutes hold at most ${bothUnits(weekRoom)} of rowing${
+                    secondDays.length > 0 ? `, with each second session at ${ATR_SECOND_SESSION_MINUTES} minutes` : ''
+                  }. Lower the volume, or allow a longer session.`}
+          </p>
+        ) : (
+          <>
+            <dl className="plan-guide-volumes">
+              {guideBlocks.map((p) => {
+                const [main, other] = volumeText(blockMinutes(p), p)
+                return (
+                  <div key={p}>
+                    <dt>{PHASE_LABEL[p]}</dt>
+                    <dd>
+                      <strong>{main}</strong>
+                      {other && <span>{other}</span>}
+                      <span>{volumes[p]}% of max</span>
+                    </dd>
+                  </div>
+                )
+              })}
+            </dl>
+            <p className="hint">Rowing in a week of each block, rests not counted.</p>
+          </>
+        )}
+        <details className="plan-guide-more plan-guide-targets">
+          <summary>Block targets (advanced)</summary>
+          <BlockTargets
+            targets={plan.targets ?? null}
+            onChange={(next) => setPlan((p) => (next ? { ...p, targets: next } : { start: p.start, weeks: p.weeks }))}
+          />
+        </details>
+
+        <h4 className="plan-guide-heading">Back care</h4>
+        <div className="plan-guide-fields">
           <label className="field">
-            <span>Longest steady piece (minutes)</span>
+            <span>Break every (minutes)</span>
             <input
               type="number"
               min={ATR_MIN_PIECE_MINUTES}
               max={ATR_MAX_PIECE_MINUTES}
               step={5}
+              aria-invalid={pieceOk ? undefined : true}
               value={isNaN(guide.maxPieceMinutes!) ? '' : guide.maxPieceMinutes}
               onChange={(e) => setAnswers({ ...answers, maxPieceMinutes: number(e.target.value) })}
             />
           </label>
         </div>
-        {guide.maxPieceMinutes! > ATR_BACK_PAIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
+        {pieceOk ? (
+          <p className="hint">
+            Steady rowing gets a minute off the seat between pieces. A session under{' '}
+            {atrUnbrokenMinutes(guide.maxPieceMinutes)} minutes is left whole.
+          </p>
+        ) : (
+          <p className="error">A break every {ATR_MIN_PIECE_MINUTES} to {ATR_MAX_PIECE_MINUTES} minutes.</p>
+        )}
+        {guide.maxPieceMinutes! > ATR_BACK_PAIN_PIECE_MINUTES && pieceOk && (
           <ul className="review-flags">
             <li>
               <strong>Pieces of up to {guide.maxPieceMinutes} minutes without a break may raise the risk of low back pain</strong>
@@ -460,10 +638,15 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
         <div className="plan-guide-fill">
           <button type="button" className="view-primary-btn" onClick={fill} disabled={!guideOk}>Fill the plan</button>
           <p className="hint">
+          {!guideOk && (
+            <strong>
+              {fit && weekTyped === undefined ? 'Enter the max weekly volume above first.' : 'Put right what is marked above first.'}{' '}
+            </strong>
+          )}
           A starting point, not a published programme.{' '}
           {fit
-            ? "Each week is fitted to the block's target from your Profile tab and shows how it compares."
-            : "Add a result on the Profile tab and each week will be fitted to the block's target."}{' '}
+            ? "Each week is fitted to its block's volume and zone mix, and shows how it compares."
+            : "Add a 2K on the Profile tab and each week is fitted to its block's volume and zone mix."}{' '}
           AT, TR and AN stroke rates are set from your 2K race rate of {raceRate} on the Profile tab. A plan keeps the
           rates it was filled with: fill it again after changing that rate.
           </p>
@@ -482,21 +665,41 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             <dd>
               Every week keeps to the days you pick, with the harder sessions spread apart so an easy day or a day off
               sits between them. A day with two sessions gets {ATR_SECOND_SESSION_MINUTES} minutes of steady rowing as
-              its second, which is not made longer when the week is fitted to its block. The week of a test is counted
-              back from the test on your days only; the test itself is on the date you set, whichever day that is.
+              its second, which the fit does not change. A second session is left out only when a week would be too
+              big with it, in practice a taper week with many of them; the harder days lose theirs first. The week of a test is counted back from the test on your days only;
+              the test itself is on the date you set, whichever day that is.
             </dd>
             <dt>Longest session</dt>
             <dd>
-              The most rowing in one session, rests not counted. The guide's own rows run to 90 minutes: at a lower
-              limit they are cut to it, easy rowing first, and a week that needs more easy rowing than its sessions
-              can hold has hard reps taken off instead.
+              From the first stroke to the last with the rests between pieces counted, so it is the erg time to book.
+              The guide writes no warm-up or cool-down: leave room for them. Its own steady rows run to 90 minutes of
+              rowing, and at a lower limit they are cut to fit, easy rowing first.
             </dd>
-            <dt>Longest steady piece</dt>
+            <dt>Max weekly volume</dt>
             <dd>
-              In a session of an hour or more, steady rowing is written in pieces with a minute's break between them,
-              to stand up and straighten the back. A shorter session is left in one piece. World Rowing's 2021
-              guidance on low back pain links erg sessions of more than {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a
-              break to a higher risk of back pain.
+              The rowing in the plan's biggest week, rests not counted. Kilometres and hours are the same thing at{' '}
+              {fit ? 'your' : "the rower's"} paces: the guide works in time, because the zone targets are shares of
+              rowing time, and gives the distance at the pace of each zone in the block's mix. How much to row is yours
+              to set. The sessions only limit it: each day's first session full of steady rowing with its breaks,
+              plus {ATR_SECOND_SESSION_MINUTES} minutes for each second session. It needs a profile, because the
+              minutes a session puts in each zone depend on the rower's paces.
+            </dd>
+            <dt>Block targets</dt>
+            <dd>
+              Each block's weeks are a percentage of the max weekly volume. Transmutation's 85% is a convention.
+              Realization's 45% is a cut of 47% from the transmutation week before it: a review of taper studies
+              (Bosquet and others, 2007) found the largest gains from cutting volume by 41 to 60% while training as
+              hard and as often. The zone mixes are a coaching convention for a university winter season, not a
+              published standard. A plan with targets of its own keeps them in a table above its first row, and the
+              Logbook tab compares logged rowing with the same zone mix.
+            </dd>
+            <dt>Back care</dt>
+            <dd>
+              Steady rowing is written in pieces with a minute's break between them, to stand up and straighten the
+              back. A session of less than an hour, or of less than three pieces when that is shorter, is left whole.
+              World Rowing's 2021 guidance on low back pain links erg sessions of more than{' '}
+              {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a break to a higher risk of back pain. Its 2015 article on
+              back care suggests pieces as short as ten minutes; that advice is from practice, not from a trial.
             </dd>
             <dt>UT2 rows</dt>
             <dd>
@@ -517,12 +720,15 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </dd>
             <dt>How a week is fitted</dt>
             <dd>
-              The sessions are common rowing sessions for each block, growing week by week. Reps are added to or
-              taken off the UT1, AT, TR and AN sets to match the target's mix, and a zone the week lacks is added as
-              a short set. Easy rowing is added to the easy rows, then as steady rowing around the main set on harder
-              days: up to 30 minutes before it, and beyond that 20 minutes before and the rest after. No session goes
-              past the longest you allow, and a week is never made shorter than first written. Test weeks are left as
-              they are.
+              The sessions are common rowing sessions for each block, changing week by week. Each week is made the
+              size its block calls for: the max weekly volume times the block's percentage. Reps are added to or taken off the
+              UT1, AT, TR and AN sets to give each zone its share of that size, between one rep and half as many again
+              as written, and a zone the week lacks is added as a short set. Easy rowing makes up the rest. It is added
+              to the easy rows, then as steady rowing around the main set on harder days: up to 30 minutes before it,
+              and beyond that 20 minutes before and the rest after. In a taper week it goes to the shortest session
+              first. A week written too big has it taken off the easy rows, down to 20 minutes a row. No session,
+              with its rests, goes past the longest you allow. Because of the limit on reps, a very big week can come out short of its hard
+              share: the check under each week shows it. Test weeks are left as they are.
             </dd>
           </dl>
         </details>
@@ -534,7 +740,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
         <h3>The plan, week by week</h3>
         <p className="hint">
           {hasSessions(plan)
-            ? 'Change any session, add your own, or move a week to another block.'
+            ? 'Type over any session, choose one from your library, or open it in the workout editor with Edit. A week can be moved to another block.'
             : 'Empty so far, so there is nothing to save. Fill it with the guide above, or type sessions into the days below.'}
         </p>
       </div>
@@ -552,9 +758,12 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
 
       {plan.weeks.map((week, w) => {
         const monday = addDays(plan.start, w * 7)
+        const planSize = barPercent(workOf(week), biggestWork)
+        const targetSize = week.block ? barPercent(volumes[week.block], topVolume) : 100
         const zones: Record<TrainingZone, number> = { UT2: 0, UT1: 0, AT: 0, TR: 0, AN: 0 }
         let work = 0
         let other = 0
+        let meters = 0
         for (const text of week.days.flat()) {
           if (text.trim() === '') continue
           const r = read(text)
@@ -566,6 +775,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             zones[z] += r.load.zones[z]
             work += r.load.zones[z]
           }
+          meters += r.load.meters
         }
         const shares = zoneShares(zones)
         const target = week.block ? targets[week.block] : null
@@ -613,6 +823,13 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
               </span>
             </div>
 
+            {/* What the boxes below hold, with the notation one tap away. */}
+            <p className="plan-bhead">
+              <span className="plan-agenda-date" aria-hidden="true" />
+              <span>
+                Session, in <ShorthandTerm /> or any text
+              </span>
+            </p>
             <ol className="plan-bdays">
               {week.days.map((sessions, d) => {
                 const date = addDays(monday, d)
@@ -622,55 +839,63 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
                     <div className="plan-bsessions">
                       {sessions.map((text, i) => {
                         const r = text.trim() === '' ? null : read(text)
+                        const where = `${WEEKDAYS[d]} week ${w + 1}, session ${i + 1}`
+                        const isText = !!r && !r.isWorkout
                         return (
-                          <div className="plan-bsession" key={i}>
-                            <input
-                              type="text"
-                              value={text}
-                              spellCheck={false}
-                              placeholder="4 x 2k / 5' AT r24, or any text"
-                              aria-label={`${WEEKDAYS[d]} week ${w + 1}, session ${i + 1}`}
-                              autoFocus={text === ''}
-                              onChange={(e) => editDay(w, d, (s) => s.map((t, j) => (j === i ? e.target.value : t)))}
-                            />
-                            <select
-                              className="plan-bpick"
-                              value=""
-                              aria-label={`Choose a session for ${WEEKDAYS[d]} week ${w + 1}, session ${i + 1}`}
-                              title="Choose from your workouts"
-                              onChange={(e) => {
-                                const picked = e.target.value
-                                if (picked) editDay(w, d, (s) => s.map((t, j) => (j === i ? picked : t)))
-                              }}
-                            >
-                              <option value="">Choose…</option>
-                              {library.length > 0 && (
-                                <optgroup label="Your workouts">
-                                  {library.map((t) => <option key={t} value={t}>{t}</option>)}
-                                </optgroup>
-                              )}
-                              <optgroup label="Other">
-                                {ALWAYS_OFFERED.map((t) => <option key={t} value={t}>{t}</option>)}
-                              </optgroup>
-                            </select>
-                            <span className="plan-bread">
-                              {r?.load ? (
-                                <SessionChip load={r.load} />
-                              ) : r?.isWorkout ? (
-                                <span className="zone-chip plan-chip-test" title="Read as an erg workout">erg</span>
-                              ) : r ? (
-                                <span className="plan-bread-text" title="Not workout shorthand: shown to rowers as written">text</span>
-                              ) : null}
-                            </span>
-                            <button
-                              type="button"
-                              className="icon-btn icon-btn-danger"
-                              aria-label={`Remove ${text || 'session'}`}
-                              title="Remove session"
-                              onClick={() => editDay(w, d, (s) => s.filter((_, j) => j !== i))}
-                            >
-                              ×
-                            </button>
+                          <div className="plan-bsession-wrap" key={i}>
+                            <div className="plan-bsession">
+                              <input
+                                type="text"
+                                value={text}
+                                spellCheck={false}
+                                placeholder="4 x 2k / 5'r AT sr24, or any text"
+                                aria-label={where}
+                                autoFocus={text === ''}
+                                onChange={(e) => editDay(w, d, (s) => s.map((t, j) => (j === i ? e.target.value : t)))}
+                              />
+                              <button
+                                type="button"
+                                className="select-btn plan-bbtn plan-bbtn-library"
+                                aria-label={`Choose from your library for ${where}`}
+                                title="Choose from your library, or build a new workout"
+                                onClick={() => setDialog({ w, d, i, start: 'library' })}
+                              >
+                                Library
+                              </button>
+                              <button
+                                type="button"
+                                className="select-btn plan-bbtn plan-bbtn-edit"
+                                aria-label={`Edit ${where} in the workout editor`}
+                                title={isText ? 'Not an erg workout, so there is nothing to edit' : 'Open in the workout editor'}
+                                disabled={isText}
+                                onClick={() => setDialog({ w, d, i, start: 'editor' })}
+                              >
+                                Edit
+                              </button>
+                              <span className="plan-bread">
+                                {r?.load ? (
+                                  <SessionChip load={r.load} />
+                                ) : r?.isWorkout ? (
+                                  <span className="zone-chip plan-chip-test" title="Read as an erg workout">erg</span>
+                                ) : r ? (
+                                  <span className="plan-bread-text" title="Not workout shorthand: shown to rowers as written">text</span>
+                                ) : null}
+                              </span>
+                              <button
+                                type="button"
+                                className="icon-btn icon-btn-danger"
+                                aria-label={`Remove ${text || 'session'}`}
+                                title="Remove session"
+                                onClick={() => editDay(w, d, (s) => s.filter((_, j) => j !== i))}
+                              >
+                                ×
+                              </button>
+                            </div>
+                            {r?.listedAs && (
+                              <p className="plan-blisted">
+                                Listed on the calendar as <strong>{r.listedAs}</strong>
+                              </p>
+                            )}
                           </div>
                         )
                       })}
@@ -705,16 +930,18 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             {work > 0 && (
               <div className="plan-check plan-bcheck">
                 <p className="plan-check-total">
-                  {hoursMinutes(work)} of erg work
+                  {hoursMinutes(work)} of erg work, about {kilometres(meters)}
                   {other > 0 && `, plus ${other} other ${other === 1 ? 'entry' : 'entries'}`}
                 </p>
-                <div className="review-compare">
+                <div className="review-compare review-compare-sized">
                   <span className="review-compare-you">Plan</span>
-                  <ShareBar shares={shares} label="Plan" />
+                  <ShareBar shares={shares} label="Plan" size={planSize} of="the plan's biggest week" />
+                  <span className="review-compare-size" title="Erg work as a percentage of the plan's biggest week">{planSize}%</span>
                   {target && (
                     <>
                       <span>Target</span>
-                      <ShareBar shares={target} label="Target" />
+                      <ShareBar shares={target} label="Target" size={targetSize} of="the plan's biggest week" />
+                      <span className="review-compare-size" title="The block's volume as a percentage of the plan's biggest week">{targetSize}%</span>
                     </>
                   )}
                 </div>
@@ -734,7 +961,8 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
 
       <p className="hint">
         The bars show each week's erg work time by zone (rests left out){fit ? ', at your own predicted splits' : ''}, with the
-        block's target in brackets. A session marked <em>text</em> is not workout shorthand, so rowers see it as written
+        block's target in brackets (set under Block targets in the guide). The length of each bar, and the figure
+        beside it, is a percentage of the plan's biggest week. A session marked <em>text</em> is not workout shorthand, so rowers see it as written
         and it is not counted.
         {!fit && ' Enter a 2K on the Profile tab to see the zone check.'}
       </p>
@@ -777,6 +1005,25 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
           </button>
         </span>
       </div>
+
+      {dialog && (
+        <PlanSessionDialog
+          key={`${dialog.w}-${dialog.d}-${dialog.i}-${dialog.start}`}
+          start={dialog.start}
+          text={plan.weeks[dialog.w]?.days[dialog.d]?.[dialog.i] ?? ''}
+          place={`${WEEKDAYS[dialog.d]}, week ${dialog.w + 1}`}
+          fit={fit}
+          raceRate={raceRate}
+          library={library}
+          others={ALWAYS_OFFERED}
+          onSaveWorkout={onSaveWorkout}
+          onUse={(text) => {
+            editDay(dialog.w, dialog.d, (s) => s.map((t, j) => (j === dialog.i ? text : t)))
+            setDialog(null)
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
     </div>
   )
 }

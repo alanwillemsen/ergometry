@@ -1,7 +1,7 @@
 import { TRAINING_ZONES, type TrainingZone } from './pacing'
 import { addDays, todayIso, type PlanSession, type PlanWeek, type SessionLoad, type TrainingPlan } from './plan'
 import { MAX_HARD_PER_7_DAYS, RECOVERY_HOURS, sessionKind, type ReviewedSession } from './review'
-import { parseShorthand, workoutFromShorthand } from './shorthand'
+import { formatShorthand, parseShorthand, readShorthand, sessionName, splitTitle, withTitle, workoutFromShorthand } from './shorthand'
 import { STEPPED_SHAPES, steppedSession, varySteady, type SteadyVariation, type SteppedShape } from './planBuilder'
 
 export { CASTLE_OVER_PERCENT, CASTLE_UNDER_PERCENT, STEPPED_MIN_METERS, STEPPED_MIN_SECONDS, STEPPED_SHAPES, steppedSession, type SteppedShape } from './planBuilder'
@@ -9,9 +9,10 @@ import type { WorkoutInterval } from './workouts'
 
 // The plan as one rower lives it. The coach's plan says what was meant; what
 // the rower actually rowed, and how they feel on the day, are allowed to bend
-// it. Two things here: a hard session swapped for an easy row, which is the
-// rower's own call and is kept in their browser only, and a week of the plan
-// set against the same week in the Logbook.
+// it. Two things here: a session the rower has changed (a hard one swapped for
+// an easy row, one rowed another way, or one they have rewritten themselves),
+// which is their own call and is kept in their browser only, and a week of the
+// plan set against the same week in the Logbook.
 
 // ── Swapping a hard session ─────────────────────────────────────────────────
 
@@ -25,7 +26,11 @@ export interface Swap {
   movedTo?: string
   /** On the slot a hard session landed in: the day it came from. */
   movedFrom?: string
-  /** The rower's choice of another way to row the session (see steadyOptions and steppedOptions), not a hard session traded in. */
+  /**
+   * The rower's choice of what to row there, not a hard session traded in:
+   * another way to row the session (see steadyOptions and steppedOptions), or
+   * their own edit of it (see editSwap).
+   */
   same?: boolean
 }
 
@@ -46,13 +51,14 @@ export function isHardSession(load: SessionLoad | null | undefined): boolean {
  */
 export function easySwapText(workSeconds: number): string {
   const minutes = Math.max(30, Math.min(60, Math.round(workSeconds / 300) * 5))
-  return `${minutes}' UT2 r18-20`
+  return `${minutes}' UT2 sr18-20`
 }
 
 /** The plan with the rower's swaps applied. Each swapped session remembers what it replaced. */
 export function applySwaps(plan: TrainingPlan, swaps: Swaps): TrainingPlan {
   if (Object.keys(swaps).length === 0) return plan
   return {
+    ...plan,
     days: plan.days.map((day) => {
       if (!day.sessions.some((s, i) => swaps[swapKey(day.date, i, s.text)])) return day
       return {
@@ -217,7 +223,7 @@ export function plainSteady(intervals: ReadonlyArray<WorkoutInterval>, secondsPe
     const { minutes, rest } = pieces[i]
     let count = 1
     while (pieces[i + count]?.minutes === minutes && pieces[i + count]?.rest === rest) count++
-    sets.push(`${count > 1 ? `${count} x ` : ''}${minutes}'${rest > 0 ? ` / ${rest}'` : ''} UT2 r18-20`)
+    sets.push(`${count > 1 ? `${count} x ` : ''}${minutes}'${rest > 0 ? ` / ${rest}'r` : ''} UT2 sr18-20`)
     i += count
   }
   return sets.join(' + ')
@@ -241,7 +247,7 @@ export function steadyOptions(text: string, library: ReadonlyArray<string>, load
   const intervals = parseShorthand(text)
   const load = loadOf(text)
   if (!intervals || !load) return []
-  const tenK = loadOf('10k UT2 r18-20')
+  const tenK = loadOf('10k UT2 sr18-20')
   const secondsPer500 = tenK ? tenK.workSeconds / 20 : 0
   const plain = plainSteady(intervals, secondsPer500)
   if (!plain) return []
@@ -294,9 +300,10 @@ export function steppedOptions(text: string, loadOf: (text: string) => SessionLo
 }
 
 // ── Everything on offer in place of one session ─────────────────────────────
-// Shown when the rower opens a session and asks for a similar or alternate
-// workout: other ways to row the same work, their own saved workouts of the
-// same kind, and, for a hard session, trading it for an easy row.
+// Shown when the rower opens a session and asks to change it: other ways to
+// row the same work, their own saved workouts of the same kind, and, for a
+// hard session, trading it for an easy row. Editing it themselves is always
+// on offer as well (see editSwap).
 
 /** A saved workout is offered in place of a hard session when its work time is within this share of the session's. */
 export const SIMILAR_HARD_TOLERANCE = 0.25
@@ -372,6 +379,81 @@ export function undoSwap(swaps: Swaps, date: string, index: number, session: Pla
   const key = swapKey(date, index, session.swappedFrom)
   const pair = swaps[key]?.pair
   return Object.fromEntries(Object.entries(swaps).filter(([k]) => k !== key && k !== pair))
+}
+
+// ── The rower's own edit of a session ───────────────────────────────────────
+// What is on offer keeps the work about as planned. The rower can also rewrite
+// a session themselves: a rep fewer, longer rests, another target. Nothing
+// stops them, so the editor says how far the edit is from what was planned
+// (see againstPlanned). It is kept as a swap like any other, and put back the
+// same way.
+
+/**
+ * What the coach planned to be rowed in this place, which an edit is set
+ * against. For a session the rower has not changed that is the session. For
+ * one of two that traded days it is the session that came from the other day,
+ * whatever has been done to it since.
+ */
+export function plannedText(swaps: Swaps, date: string, index: number, session: PlanSession): string {
+  if (!session.swappedFrom) return session.text
+  const pair = swaps[swapKey(date, index, session.swappedFrom)]?.pair
+  // The other slot's key ends in what the coach wrote there.
+  return pair ? pair.split('|').slice(2).join('|') : session.swappedFrom
+}
+
+/** A session written the one way the app writes it, so two spellings of the same workout compare equal. */
+function canonical(text: string): string {
+  const read = readShorthand(text)
+  const line = read ? formatShorthand(read) : null
+  return read && line ? withTitle(read.title ?? '', line) : text.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * The swaps with the rower's own version of this session written in. A session
+ * that has traded days keeps its move. Writing the coach's session back in
+ * takes the change off, as putting it back would.
+ */
+export function editSwap(swaps: Swaps, date: string, index: number, session: PlanSession, text: string): Swaps {
+  const written = text.replace(/\s+/g, ' ').trim()
+  const coach = session.swappedFrom ?? session.text
+  const key = swapKey(date, index, coach)
+  const was = swaps[key]
+  if (!was?.pair && canonical(written) === canonical(coach)) {
+    return Object.fromEntries(Object.entries(swaps).filter(([k]) => k !== key))
+  }
+  return { ...swaps, [key]: was ? { ...was, text: written } : { text: written, same: true } }
+}
+
+/**
+ * What a changed session and the one it replaced are called where they are
+ * shown side by side: their names, or their lines when the names are the same,
+ * as when an edit keeps the session's heading.
+ */
+export function changedNames(session: PlanSession): { now: string; was: string } {
+  const was = session.swappedFrom ?? session.text
+  const names = { now: sessionName(session.text), was: sessionName(was) }
+  return names.now === names.was ? { now: splitTitle(session.text).body, was: splitTitle(was).body } : names
+}
+
+/** A session's time in each zone it has any of: "12 min UT1, 12 min AT, 6 min TR". */
+export function zoneMinutes(zones: Record<TrainingZone, number>): string {
+  return TRAINING_ZONES.filter((z) => Math.round(zones[z] / 60) > 0)
+    .map((z) => `${Math.round(zones[z] / 60)} min ${z}`)
+    .join(', ')
+}
+
+/**
+ * How a session the rower has written differs from the planned one, in work
+ * time and in where the minutes go: "9 min shorter than planned · 35 min AT;
+ * planned 44 min AT". The difference is between the two whole-minute totals,
+ * so it agrees with the minutes shown beside it.
+ */
+export function againstPlanned(load: SessionLoad, planned: SessionLoad): string {
+  const diff = Math.round(load.workSeconds / 60) - Math.round(planned.workSeconds / 60)
+  const time = diff === 0 ? 'Same rowing time as planned' : `${Math.abs(diff)} min ${diff < 0 ? 'shorter' : 'longer'} than planned`
+  const now = zoneMinutes(load.zones)
+  const was = zoneMinutes(planned.zones)
+  return now && was ? `${time} · ${now}; planned ${was}` : time
 }
 
 // ── Planned against rowed ───────────────────────────────────────────────────

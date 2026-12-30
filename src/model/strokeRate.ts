@@ -15,7 +15,7 @@ export const RACE_RATE_MAX = 46
 /**
  * A prescribed rate is called heavy when each stroke must deliver more than
  * this multiple of the 2K race stroke's work. A judgement call: traditional
- * prescriptions (steady state at r18, threshold at r24) come out at 1.0 to 1.1.
+ * prescriptions (steady state at rate 18, threshold at rate 24) come out at 1.0 to 1.1.
  */
 export const HEAVY_STROKE_RATIO = 1.2
 

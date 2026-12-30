@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { fitProfile, powerFromSplit, trainingZoneFloors } from './pacing'
 import {
+  areStartingTargets,
   PHASE_TARGETS,
+  PHASE_VOLUMES,
   phaseTargetError,
+  phaseVolumeError,
   resolvePhaseTargets,
+  resolvePhaseVolumes,
   monthWindow,
   reviewPeriod,
   reviewTraining,
@@ -153,6 +157,35 @@ describe('block targets', () => {
     expect(t.realization).toEqual(PHASE_TARGETS.realization)
     expect(resolvePhaseTargets(null)).toEqual(PHASE_TARGETS)
     expect(phaseTargetError({ ...mine, UT2: 70 })).toMatch(/90%/)
+  })
+
+  it('reads a volume from a saved row, and keeps the default where there is none it can use', () => {
+    const mine = { UT2: 80, UT1: 10, AT: 5, TR: 3, AN: 2 }
+    const saved = { accumulation: { ...mine, volume: 90 }, transmutation: { ...mine, volume: 0 }, realization: mine }
+    expect(resolvePhaseVolumes(saved)).toEqual({ ...PHASE_VOLUMES, accumulation: 90 })
+    expect(resolvePhaseVolumes(null)).toEqual(PHASE_VOLUMES)
+    // A row's zone mix is used whatever its volume, and the volume is no part of it.
+    expect(resolvePhaseTargets({ accumulation: { ...mine, volume: NaN } }).accumulation).toEqual(mine)
+    expect(phaseVolumeError(45)).toBeNull()
+    expect(phaseVolumeError(NaN)).toMatch(/10 to 100/)
+    // A block's weeks are a share of the plan's biggest week, so none is more than all of it.
+    expect(phaseVolumeError(100)).toBeNull()
+    expect(phaseVolumeError(105)).toMatch(/10 to 100/)
+    // The taper keeps about half of the week before it: a cut inside the 41 to 60% of Bosquet et al. 2007.
+    const cut = 1 - PHASE_VOLUMES.realization / PHASE_VOLUMES.transmutation
+    expect(cut).toBeGreaterThan(0.41)
+    expect(cut).toBeLessThan(0.6)
+  })
+
+  it('knows targets that are no different from the starting values', () => {
+    expect(areStartingTargets(undefined)).toBe(true)
+    expect(areStartingTargets({})).toBe(true)
+    expect(areStartingTargets({ ...PHASE_TARGETS })).toBe(true)
+    expect(areStartingTargets({ transmutation: { ...PHASE_TARGETS.transmutation, volume: 85 } })).toBe(true)
+    expect(areStartingTargets({ transmutation: { ...PHASE_TARGETS.transmutation, volume: 80 } })).toBe(false)
+    expect(areStartingTargets({ accumulation: { UT2: 80, UT1: 10, AT: 5, TR: 3, AN: 2 } })).toBe(false)
+    // A row that cannot be used falls back to the starting values, so it changes nothing.
+    expect(areStartingTargets({ accumulation: { UT2: 80, UT1: 10, AT: 5, TR: 3, AN: 99 } })).toBe(true)
   })
 })
 
