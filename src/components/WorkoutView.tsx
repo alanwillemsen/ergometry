@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { intervalZones, zoneMaxSplits, type FittedProfile } from '../model/pacing'
 import {
   WorkoutBuilder,
@@ -10,10 +10,19 @@ import {
 } from './WorkoutBuilder'
 import { PM5Controls } from './PM5Controls'
 import { predictForFit } from '../model/wprime'
+import { workoutRestSeconds } from '../model/workouts'
+import { sessionLength } from '../lib/time'
 import type { PM5State } from '../lib/pm5State'
 import type { Concept2State } from '../lib/concept2State'
 
 export type WorkoutViewMode = 'create' | 'edit' | 'view-saved' | 'view-preset'
+/**
+ * Asked before the view is left. Returns true when it has stopped the leaving
+ * to ask about unsaved changes. `leaving`, when given, is called once the
+ * rower chooses to save or discard them, just before the view closes: it is
+ * how the app learns that it may go on to where the rower was heading.
+ */
+export type LeaveGuard = (leaving?: () => void) => boolean
 type SubTab = 'builder' | 'pm5'
 
 export interface WorkoutViewProps {
@@ -30,11 +39,14 @@ export interface WorkoutViewProps {
   onDelete?: () => void
   onEdit?: () => void
   onCopy?: () => void
+  /** Given for a session of the training plan: choose a similar or alternate workout in its place. */
+  onAlternatives?: () => void
+  /** Given for a session of the training plan: the day it is on, and the plan's sessions either side of it. */
+  planDay?: { label: string; onPrevious?: () => void; onNext?: () => void }
   onClose: () => void
-  /** Lets the app ask before the browser's Back button closes the view. The
-   *  function returns true when it has stopped the close to ask about unsaved
-   *  changes. */
-  registerLeaveGuard?: (guard: (() => boolean) | null) => void
+  /** Lets the app ask before the browser's Back button, or a move to another
+   *  section, closes the view. */
+  registerLeaveGuard?: (guard: LeaveGuard | null) => void
 }
 
 function titleFor(mode: WorkoutViewMode, name: string): string {
@@ -60,6 +72,8 @@ export function WorkoutView({
   onDelete,
   onEdit,
   onCopy,
+  onAlternatives,
+  planDay,
   onClose,
   registerLeaveGuard,
 }: WorkoutViewProps) {
@@ -101,31 +115,41 @@ export function WorkoutView({
     dirtyRef.current = dirty
   }, [dirty])
   const [asking, setAsking] = useState(false)
+  // Set while the question is up because the rower was heading somewhere else.
+  const leavingRef = useRef<(() => void) | null>(null)
+  const ask = useCallback((leaving?: () => void) => {
+    leavingRef.current = leaving ?? null
+    setAsking(true)
+  }, [])
+  const keepEditing = useCallback(() => {
+    leavingRef.current = null
+    setAsking(false)
+  }, [])
   const requestClose = () => {
-    if (dirtyRef.current) setAsking(true)
+    if (dirtyRef.current) ask()
     else onClose()
   }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (asking) setAsking(false)
-      else if (dirtyRef.current) setAsking(true)
+      if (asking) keepEditing()
+      else if (dirtyRef.current) ask()
       else onClose()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose, asking])
+  }, [onClose, asking, ask, keepEditing])
 
   // The browser's Back button, and closing or reloading the tab.
   useEffect(() => {
-    registerLeaveGuard?.(() => {
+    registerLeaveGuard?.((leaving) => {
       if (!dirtyRef.current) return false
-      setAsking(true)
+      ask(leaving)
       return true
     })
     return () => registerLeaveGuard?.(null)
-  }, [registerLeaveGuard])
+  }, [registerLeaveGuard, ask])
   useEffect(() => {
     if (!dirty) return
     const warn = (e: BeforeUnloadEvent) => e.preventDefault()
@@ -145,7 +169,7 @@ export function WorkoutView({
   if (mode === 'view-saved' && onEdit) {
     primaryBtn = { label: 'Edit', onClick: onEdit }
   } else if (mode === 'view-preset' && onCopy) {
-    primaryBtn = { label: 'Copy to my workouts', onClick: onCopy }
+    primaryBtn = { label: 'Save to library', onClick: onCopy }
   } else if (mode === 'edit' && onSave) {
     primaryBtn = { label: 'Update workout', onClick: () => onSave(name, intervals, maxRedline) }
   } else if (mode === 'create' && onSave) {
@@ -155,7 +179,7 @@ export function WorkoutView({
   return (
     <section className="workout-view">
       {asking && (
-        <div className="leave-prompt-backdrop" onClick={() => setAsking(false)}>
+        <div className="leave-prompt-backdrop" onClick={keepEditing}>
           <div
             className="leave-prompt"
             role="alertdialog"
@@ -176,16 +200,26 @@ export function WorkoutView({
                   className="leave-prompt-save"
                   disabled={!workout}
                   title={workout ? undefined : 'Fix the workout before saving'}
-                  onClick={() => onSave(name, intervals, maxRedline)}
+                  onClick={() => {
+                    leavingRef.current?.()
+                    onSave(name, intervals, maxRedline)
+                  }}
                   autoFocus
                 >
                   {mode === 'create' ? 'Save' : 'Update workout'}
                 </button>
               )}
-              <button type="button" className="view-secondary-btn" onClick={onClose}>
+              <button
+                type="button"
+                className="view-secondary-btn"
+                onClick={() => {
+                  leavingRef.current?.()
+                  onClose()
+                }}
+              >
                 Discard changes
               </button>
-              <button type="button" className="view-secondary-btn" onClick={() => setAsking(false)}>
+              <button type="button" className="view-secondary-btn" onClick={keepEditing}>
                 Keep editing
               </button>
             </div>
@@ -197,7 +231,7 @@ export function WorkoutView({
           type="button"
           className="view-back-btn"
           onClick={requestClose}
-          aria-label="Back to workouts"
+          aria-label="Back"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
             strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -205,28 +239,43 @@ export function WorkoutView({
           </svg>
           Back
         </button>
-        <h2>{titleFor(mode, name)}</h2>
+        {/* A workout's own name keeps its case: capitals garble plan shorthand. */}
+        <div className="view-title">
+          <h2 className={isView ? 'is-name' : undefined}>{titleFor(mode, name)}</h2>
+          {/* How long it takes, before the list of intervals: the first thing a rower plans around. */}
+          {isView && workout && prediction && isFinite(prediction.totalWorkSeconds) && (
+            <p className="view-length">{sessionLength(prediction.totalWorkSeconds, workoutRestSeconds(workout))}</p>
+          )}
+        </div>
         <div className="view-header-spacer" />
       </header>
+      {planDay && (
+        <div className="view-plan-day">
+          <button type="button" className="icon-btn" aria-label="Previous session on the plan" onClick={planDay.onPrevious} disabled={!planDay.onPrevious}>‹</button>
+          <span aria-live="polite">{planDay.label}</span>
+          <button type="button" className="icon-btn" aria-label="Next session on the plan" onClick={planDay.onNext} disabled={!planDay.onNext}>›</button>
+        </div>
+      )}
 
-      <nav className="view-tab-bar" role="tablist">
+      {/* A switch, not tabs: the bar of sections is the only row of tabs. */}
+      <div className="plan-viewpick view-pick" role="group" aria-label="Show">
         <button
-          role="tab"
-          aria-selected={subTab === 'builder'}
-          className={`tab-btn${subTab === 'builder' ? ' active' : ''}`}
+          type="button"
+          className="plan-viewpick-btn"
+          aria-pressed={subTab === 'builder'}
           onClick={() => setSubTab('builder')}
         >
           Workout
         </button>
         <button
-          role="tab"
-          aria-selected={subTab === 'pm5'}
-          className={`tab-btn${subTab === 'pm5' ? ' active' : ''}`}
+          type="button"
+          className="plan-viewpick-btn"
+          aria-pressed={subTab === 'pm5'}
           onClick={() => setSubTab('pm5')}
         >
           PM5
         </button>
-      </nav>
+      </div>
 
       {subTab === 'builder' && (
         <div className="view-panel">
@@ -249,7 +298,7 @@ export function WorkoutView({
                 {showDelete && (
                   <button
                     type="button"
-                    className="view-secondary-btn"
+                    className="view-secondary-btn view-danger-btn"
                     onClick={handleDelete}
                   >
                     Delete
@@ -257,6 +306,11 @@ export function WorkoutView({
                 )}
               </div>
               <div className="view-footer-right">
+                {onAlternatives && (
+                  <button type="button" className="view-secondary-btn" onClick={onAlternatives}>
+                    Similar or alternate workout
+                  </button>
+                )}
                 {mode === 'view-saved' && onCopy && (
                   <button type="button" className="view-secondary-btn" onClick={onCopy}>
                     Duplicate

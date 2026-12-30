@@ -3,6 +3,7 @@ import { TRAINING_ZONES, type FittedProfile, type TrainingZone } from '../model/
 import { PHASE_LABEL, TRAINING_PHASES, type PhaseTargets, type TrainingPhase } from '../model/review'
 import { addDays, daysBetween, hoursMinutes, isIsoDate, localDate, mondayOf, sessionLoad, todayIso, zoneShares, type SessionLoad } from '../model/plan'
 import { workoutFromShorthand } from '../model/shorthand'
+import { DEFAULT_RACE_RATE } from '../model/strokeRate'
 import {
   ATR_BACK_PAIN_PIECE_MINUTES,
   ATR_DEFAULT_PIECE_MINUTES,
@@ -10,7 +11,8 @@ import {
   ATR_MAX_PIECE_MINUTES,
   ATR_MIN_PIECE_MINUTES,
   ATR_MAX_SESSION_MINUTES,
-  ATR_MAX_SESSIONS,
+  ATR_MAX_SESSIONS_A_DAY,
+  ATR_SECOND_SESSION_MINUTES,
   ATR_MIN_SESSION_MINUTES,
   ATR_MAX_CYCLE_WEEKS,
   ATR_MAX_WEEKS,
@@ -24,19 +26,21 @@ import {
   emptyWeek,
   generateAtrPlan,
   hasSessions,
-  RCA_STAGES,
   STEADY_VARIATIONS,
+  STEPPED_SHAPES,
   type AtrOptions,
   type BuilderPlan,
   type BuilderWeek,
   type FinalDay,
   type MidTest,
   type SteadyVariation,
+  type SteppedShape,
 } from '../model/planBuilder'
 import { SessionChip, ShareBar } from './TrainingPlanView'
 import { IsoDateInput } from './IsoDateInput'
 import { checkPlan, type PlanFlag } from '../model/planCheck'
 import { HIGH_MIN_SECONDS, MAX_HARD_PER_7_DAYS, THRESHOLD_MIN_SECONDS } from '../model/review'
+import { Term } from './Term'
 
 export interface PlanBuilderProps {
   fit: FittedProfile | null
@@ -52,6 +56,8 @@ export interface PlanBuilderProps {
   /** Remove the saved plan altogether and leave the builder. */
   onDelete: () => void
   onCancel: () => void
+  /** The rower's 2K race stroke rate, which the guide sets its AT, TR and AN rates from. */
+  raceRate?: number
   now?: Date
 }
 
@@ -60,12 +66,24 @@ const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6].map((i) =>
   new Date(2027, 0, 4 + i).toLocaleDateString(undefined, { weekday: 'long' }),
 )
 const shortDay = (iso: string) => localDate(iso).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })
+const WEEKDAYS_SHORT = [0, 1, 2, 3, 4, 5, 6].map((i) => new Date(2027, 0, 4 + i).toLocaleDateString(undefined, { weekday: 'short' }))
+/** "Mon", "Mon and Tue", "Mon, Tue and Wed". */
+const dayList = (days: number[]) => {
+  const names = days.map((d) => WEEKDAYS_SHORT[d])
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
 const dayMonth = (iso: string) => localDate(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 
 const STEADY_VARIETY_LABELS: [SteadyVariation, string][] = [
   ['rate', 'Rate steps'],
   ['drills', 'Technical drills'],
   ['distance', 'Pieces by distance'],
+]
+
+const HARD_VARIETY_LABELS: [SteppedShape, string][] = [
+  ['ladder', 'Ladders'],
+  ['pyramid', 'Pyramids'],
+  ['castle', 'Castles'],
 ]
 
 const ALWAYS_OFFERED = ['2k test', '6k test', '1k test', 'Weights', 'Rest']
@@ -134,7 +152,7 @@ function cycleText(guide: AtrOptions): string {
   return `${cycles.length} cycles. ${ends} Weeks: ${cycles.map(one).join('; then ')}.`
 }
 
-export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel = 'Save plan', onDelete, onCancel, now }: PlanBuilderProps) {
+export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel = 'Save plan', onDelete, onCancel, raceRate = DEFAULT_RACE_RATE, now }: PlanBuilderProps) {
   const [plan, setPlan] = useState<BuilderPlan>(initial)
   const [opened] = useState(() => builderToText(initial))
   const dirty = builderToText(plan) !== opened
@@ -149,8 +167,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const [startDate, setStartDate] = useState(firstMonday)
   const [answers, setAnswers] = useState<Omit<AtrOptions, 'weeks'>>(() => ({
     endDate: addDays(firstMonday(), 9 * 7 + 5),
-    sessionsPerWeek: 6,
-    restDay: 6,
+    sessionDays: [1, 1, 1, 1, 1, 1, 0],
     finalDay: '2k test',
     midTest: 'alternate',
     maxSessionMinutes: ATR_DEFAULT_SESSION_MINUTES,
@@ -163,13 +180,18 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const weeksOk = weeks >= ATR_MIN_WEEKS && weeks <= ATR_MAX_WEEKS
   const suggestedCycle = weeksOk ? atrRecommendedCycleWeeks(weeks) : ATR_USUAL_CYCLE_WEEKS
   const guide: AtrOptions = { ...answers, weeks, cycleWeeks: answers.cycleWeeks ?? suggestedCycle }
-  // A Rowing Canada stage, when the sessions a week were taken from one.
-  const [stageId, setStageId] = useState('')
-  const stage = RCA_STAGES.find((s) => s.id === stageId)
+  // Erg sessions on each day of the week, Monday first. The sessions a week are their sum.
+  const sessionDays = guide.sessionDays ?? []
+  const sessionsAWeek = sessionDays.reduce((sum, n) => sum + n, 0)
+  const secondDays = [0, 1, 2, 3, 4, 5, 6].filter((d) => sessionDays[d] > 1)
+  const setDay = (day: number, sessions: number) =>
+    setAnswers({ ...answers, sessionDays: [0, 1, 2, 3, 4, 5, 6].map((d) => (d === day ? sessions : sessionDays[d] ?? 0)) })
+  // The row for second sessions is shown once it is asked for, or in use.
+  const [secondsOpen, setSecondsOpen] = useState(false)
   const guideOk =
     weeksOk &&
     guide.cycleWeeks! >= ATR_MIN_WEEKS && guide.cycleWeeks! <= ATR_MAX_CYCLE_WEEKS &&
-    guide.sessionsPerWeek >= ATR_MIN_SESSIONS && guide.sessionsPerWeek <= ATR_MAX_SESSIONS &&
+    sessionsAWeek >= ATR_MIN_SESSIONS &&
     guide.maxSessionMinutes! >= ATR_MIN_SESSION_MINUTES && guide.maxSessionMinutes! <= ATR_MAX_SESSION_MINUTES &&
     guide.maxPieceMinutes! >= ATR_MIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES
   const [copied, setCopied] = useState(false)
@@ -197,7 +219,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
   const fill = () => {
     if (!guideOk) return
     if (hasSessions(plan) && !confirm('Replace the sessions below with a new plan from the guide?')) return
-    setPlan(generateAtrPlan(guide, fit ? { targets, zonesOf: (text) => readSession(text, fit).load?.zones ?? null } : undefined))
+    setPlan(generateAtrPlan({ ...guide, raceRate }, fit ? { targets, zonesOf: (text) => readSession(text, fit).load?.zones ?? null } : undefined))
   }
 
   const cancel = () => {
@@ -237,12 +259,12 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
       <details className="plan-guide" open={!hasSessions(initial) || undefined}>
         <summary>ATR guide: lay out a plan that builds to a test or race</summary>
         <p className="hint">
-          Block periodization builds to a test or a race in three blocks: <strong>accumulation</strong> (volume),{' '}
-          <strong>transmutation</strong> (race fitness) and <strong>realization</strong> (taper). One run through the
-          three is a cycle. A plan longer than the longest cycle you allow, such as a whole winter, is split into
-          several cycles, and each can end on a test so rowers can bring their profile up to date. Answer these and
-          the guide sets out the blocks and fills each week. Then change anything you like below.
+          Sets out <strong>accumulation</strong> (volume), <strong>transmutation</strong> (race fitness) and{' '}
+          <strong>realization</strong> (taper) blocks up to a test or race, and fills each week. Change anything
+          afterwards.
         </p>
+
+        <h4 className="plan-guide-heading">Dates and tests</h4>
         <div className="plan-guide-fields">
           <label className="field">
             <span>First day</span>
@@ -251,79 +273,6 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
           <label className="field">
             <span>Final test (or race) day</span>
             <IsoDateInput label="final day" value={answers.endDate} min={startDate} onChange={(v) => setAnswers({ ...answers, endDate: v })} />
-          </label>
-          <label className="field">
-            <span>Longest cycle, weeks ({ATR_MIN_WEEKS} to {ATR_MAX_CYCLE_WEEKS})</span>
-            <input
-              type="number"
-              min={ATR_MIN_WEEKS}
-              max={ATR_MAX_CYCLE_WEEKS}
-              value={isNaN(guide.cycleWeeks!) ? '' : guide.cycleWeeks}
-              onChange={(e) => setAnswers({ ...answers, cycleWeeks: number(e.target.value) })}
-            />
-            {answers.cycleWeeks !== undefined && weeksOk && answers.cycleWeeks !== suggestedCycle && (
-              <button
-                type="button"
-                className="link-button"
-                onClick={() => setAnswers({ ...answers, cycleWeeks: undefined })}
-              >
-                Use the suggested {suggestedCycle}
-              </button>
-            )}
-          </label>
-          <label className="field">
-            <span>Rowing Canada stage (optional)</span>
-            <select
-              value={stageId}
-              onChange={(e) => {
-                const next = RCA_STAGES.find((s) => s.id === e.target.value)
-                setStageId(next?.id ?? '')
-                if (next) setAnswers({ ...answers, sessionsPerWeek: next.preset })
-              }}
-            >
-              <option value="">Not set</option>
-              {RCA_STAGES.map((s) => (
-                <option key={s.id} value={s.id}>{s.name}</option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Erg sessions a week ({ATR_MIN_SESSIONS} to {ATR_MAX_SESSIONS})</span>
-            <input
-              type="number"
-              min={ATR_MIN_SESSIONS}
-              max={ATR_MAX_SESSIONS}
-              value={isNaN(guide.sessionsPerWeek) ? '' : guide.sessionsPerWeek}
-              onChange={(e) => setAnswers({ ...answers, sessionsPerWeek: number(e.target.value) })}
-            />
-          </label>
-          <label className="field">
-            <span>Longest session, minutes ({ATR_MIN_SESSION_MINUTES} to {ATR_MAX_SESSION_MINUTES})</span>
-            <input
-              type="number"
-              min={ATR_MIN_SESSION_MINUTES}
-              max={ATR_MAX_SESSION_MINUTES}
-              step={5}
-              value={isNaN(guide.maxSessionMinutes!) ? '' : guide.maxSessionMinutes}
-              onChange={(e) => setAnswers({ ...answers, maxSessionMinutes: number(e.target.value) })}
-            />
-          </label>
-          <label className="field">
-            <span>Longest steady piece in a session of an hour or more, minutes ({ATR_MIN_PIECE_MINUTES} to {ATR_MAX_PIECE_MINUTES})</span>
-            <input
-              type="number"
-              min={ATR_MIN_PIECE_MINUTES}
-              max={ATR_MAX_PIECE_MINUTES}
-              step={5}
-              value={isNaN(guide.maxPieceMinutes!) ? '' : guide.maxPieceMinutes}
-              onChange={(e) => setAnswers({ ...answers, maxPieceMinutes: number(e.target.value) })}
-            />
-          </label>
-          <label className="field">
-            <span>Rest day</span>
-            <select value={guide.restDay} onChange={(e) => setAnswers({ ...answers, restDay: Number(e.target.value) })}>
-              {WEEKDAYS.map((name, i) => <option key={i} value={i}>{name}</option>)}
-            </select>
           </label>
           <label className="field">
             <span>On the final day</span>
@@ -336,7 +285,17 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </select>
           </label>
           <label className="field">
-            <span>At the end of each earlier cycle</span>
+            <span>Longest cycle (weeks)</span>
+            <input
+              type="number"
+              min={ATR_MIN_WEEKS}
+              max={ATR_MAX_CYCLE_WEEKS}
+              value={isNaN(guide.cycleWeeks!) ? '' : guide.cycleWeeks}
+              onChange={(e) => setAnswers({ ...answers, cycleWeeks: number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span>Each earlier cycle ends on</span>
             <select
               value={guide.midTest}
               disabled={!guideOk || atrCycles(guide.weeks, guide.cycleWeeks).length === 1}
@@ -349,8 +308,112 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </select>
           </label>
         </div>
+        {guideOk ? (
+          <p className="plan-guide-layout">
+            {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}
+            {answers.cycleWeeks === undefined && guide.weeks > ATR_MAX_CYCLE_WEEKS &&
+              ` The longest cycle is set to ${suggestedCycle} weeks, which gives cycles of about ${ATR_USUAL_CYCLE_WEEKS}; change it if you want them longer or shorter.`}
+          </p>
+        ) : (
+          <p className="error">
+            {!datesOk
+              ? 'Enter the first day and the final day as real dates, written year-month-day: 2027-01-31.'
+              : weeks < ATR_MIN_WEEKS
+                ? `The guide needs at least ${ATR_MIN_WEEKS} weeks, counting the week of the first day and the week of the final day. Move one of the dates.`
+                : weeks > ATR_MAX_WEEKS
+                  ? `That is ${weeks} weeks. The guide lays out ${ATR_MAX_WEEKS} at most: move the first day later, or plan the year in two parts.`
+                  : `Check the numbers: longest cycle ${ATR_MIN_WEEKS} to ${ATR_MAX_CYCLE_WEEKS} weeks, at least ${ATR_MIN_SESSIONS} sessions a week, longest session ${ATR_MIN_SESSION_MINUTES} to ${ATR_MAX_SESSION_MINUTES} minutes, longest piece ${ATR_MIN_PIECE_MINUTES} to ${ATR_MAX_PIECE_MINUTES}.`}
+          </p>
+        )}
+
+        <h4 className="plan-guide-heading">Each week</h4>
+        <div className="plan-guide-fields">
+          <fieldset className="plan-guide-days">
+            <legend>Erg session days</legend>
+            <div className="plan-daypick">
+              {WEEKDAYS_SHORT.map((name, i) => (
+                <button
+                  type="button"
+                  key={i}
+                  aria-pressed={sessionDays[i] > 0}
+                  aria-label={WEEKDAYS[i]}
+                  onClick={() => setDay(i, sessionDays[i] > 0 ? 0 : 1)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            {secondsOpen || secondDays.length > 0 ? (
+              <>
+                <span className="plan-daypick-label" id="plan-second-days">A second session on</span>
+                <div className="plan-daypick" role="group" aria-labelledby="plan-second-days">
+                  {WEEKDAYS_SHORT.map((name, i) => (
+                    <button
+                      type="button"
+                      key={i}
+                      aria-pressed={sessionDays[i] > 1}
+                      aria-label={`A second session on ${WEEKDAYS[i]}`}
+                      disabled={!(sessionDays[i] > 0)}
+                      onClick={() => setDay(i, sessionDays[i] > 1 ? 1 : ATR_MAX_SESSIONS_A_DAY)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <button type="button" className="link-button" onClick={() => setSecondsOpen(true)}>Add second sessions</button>
+            )}
+            {sessionsAWeek < ATR_MIN_SESSIONS ? (
+              <p className="error">Pick at least {ATR_MIN_SESSIONS} sessions a week.</p>
+            ) : (
+              <p className="hint">
+                {sessionsAWeek} sessions a week
+                {secondDays.length > 0
+                  ? `, two on ${dayList(secondDays)}. The second is ${ATR_SECOND_SESSION_MINUTES} minutes of steady rowing.`
+                  : '.'}
+              </p>
+            )}
+          </fieldset>
+          <label className="field">
+            <span>Longest session (minutes)</span>
+            <input
+              type="number"
+              min={ATR_MIN_SESSION_MINUTES}
+              max={ATR_MAX_SESSION_MINUTES}
+              step={5}
+              value={isNaN(guide.maxSessionMinutes!) ? '' : guide.maxSessionMinutes}
+              onChange={(e) => setAnswers({ ...answers, maxSessionMinutes: number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span>Longest steady piece (minutes)</span>
+            <input
+              type="number"
+              min={ATR_MIN_PIECE_MINUTES}
+              max={ATR_MAX_PIECE_MINUTES}
+              step={5}
+              value={isNaN(guide.maxPieceMinutes!) ? '' : guide.maxPieceMinutes}
+              onChange={(e) => setAnswers({ ...answers, maxPieceMinutes: number(e.target.value) })}
+            />
+          </label>
+        </div>
+        {guide.maxPieceMinutes! > ATR_BACK_PAIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
+          <ul className="review-flags">
+            <li>
+              <strong>Pieces of up to {guide.maxPieceMinutes} minutes without a break may raise the risk of low back pain</strong>
+              <span>
+                In surveys of rowers, erg pieces longer than {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a break go with
+                more back pain, and studies of hour-long erg rows find the lower back flexing further as it tires. This
+                is an association, not a proven limit. The risk matters most for rowers who have had back pain before.
+              </span>
+            </li>
+          </ul>
+        )}
+
+        <h4 className="plan-guide-heading">Variety</h4>
         <fieldset className="plan-guide-variety">
-          <legend>Change up the UT2 rows with</legend>
+          <legend>UT2 rows, taken in turn</legend>
           {STEADY_VARIETY_LABELS.map(([kind, label]) => (
             <label key={kind}>
               <input
@@ -369,70 +432,112 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
             </label>
           ))}
         </fieldset>
+        <p className="hint">The same UT2 work at the same split, rowed another way. Untick all for plain steady rowing.</p>
+        <fieldset className="plan-guide-variety">
+          <legend>One AT or TR session a week as</legend>
+          {HARD_VARIETY_LABELS.map(([kind, label]) => (
+            <label key={kind}>
+              <input
+                type="checkbox"
+                className="seg-checkbox"
+                checked={!!guide.hardVariety?.includes(kind)}
+                onChange={(e) =>
+                  setAnswers({
+                    ...answers,
+                    hardVariety: STEPPED_SHAPES.filter((v) => (v === kind ? e.target.checked : guide.hardVariety?.includes(v))),
+                  })
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
         <p className="hint">
-          The ticked ways are taken in turn through each week's easy rows; with none ticked, every row is plain steady
-          rowing. All of them are the same UT2 work at the same target split. Rate steps go 5 minutes at rate 18, 3 at
-          20 and 2 at 22, over and over. Drills are 2 minutes at rate 18 at every 10-minute mark, a different drill
-          each time, shown to the rower in square brackets; row them light and ignore the split. Pieces by distance
-          are the nearest 500 m to the piece's minutes at {fit ? 'your' : "the rower's"} UT2 pace{fit ? '' : ', so they need a profile'}.
-          Steady rowing around a harder set, and the week of a test, stay plain.
+          Castles keep the week's time in each zone. Ladders and pyramids move about three fifths of that session's
+          minutes into the zones either side.
         </p>
-        {stage && (
+
+        <div className="plan-guide-fill">
+          <button type="button" className="view-primary-btn" onClick={fill} disabled={!guideOk}>Fill the plan</button>
           <p className="hint">
-            Rowing Canada's athlete development pathway puts {stage.name} at {stage.sessions[0]} to {stage.sessions[1]}{' '}
-            rows or ergs a week ({stage.hours}), with {stage.strength}, {stage.cross} and {stage.peaks}.{stage.who ? ` Typically ${stage.who}.` : ''} The guide starts
-            you at {stage.preset} sessions{stage.sessions[1] > ATR_MAX_SESSIONS ? `, the most it lays out` : ''}; change
-            the number if you like. It counts water sessions too, so plan fewer ergs in weeks on the water. Strength and
-            cross-training are not planned here.
-          </p>
-        )}
-        <p className="hint">
-          In a session of an hour or more, steady rowing is written in pieces with a minute's break between them, to
-          stand up and straighten the back. A shorter session is left in one piece.
-          World Rowing's 2021 guidance on low back pain links erg sessions of more than 30 minutes without a break to a
-          higher risk of back pain.
-        </p>
-        {guide.maxPieceMinutes! > ATR_BACK_PAIN_PIECE_MINUTES && guide.maxPieceMinutes! <= ATR_MAX_PIECE_MINUTES && (
-          <ul className="review-flags">
-            <li>
-              <strong>Pieces of up to {guide.maxPieceMinutes} minutes without a break may raise the risk of low back pain</strong>
-              <span>
-                In surveys of rowers, erg pieces longer than {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a break go with
-                more back pain, and studies of hour-long erg rows find the lower back flexing further as it tires. This
-                is an association, not a proven limit. The risk matters most for rowers who have had back pain before.
-              </span>
-            </li>
-          </ul>
-        )}
-        {guideOk ? (
-          <p className="plan-guide-layout">
-            {guide.weeks} weeks, starting Monday {dayMonth(mondayOf(startDate))}. {cycleText(guide)}
-            {answers.cycleWeeks === undefined && guide.weeks > ATR_MAX_CYCLE_WEEKS &&
-              ` The longest cycle is set to ${suggestedCycle} weeks, which gives cycles of about ${ATR_USUAL_CYCLE_WEEKS}; change it if you want them longer or shorter.`}
-          </p>
-        ) : (
-          <p className="error">
-            {!datesOk
-              ? 'Enter the first day and the final day as real dates, written year-month-day: 2027-01-31.'
-              : weeks < ATR_MIN_WEEKS
-                ? `The guide needs at least ${ATR_MIN_WEEKS} weeks, counting the week of the first day and the week of the final day. Move one of the dates.`
-                : weeks > ATR_MAX_WEEKS
-                  ? `That is ${weeks} weeks. The guide lays out ${ATR_MAX_WEEKS} at most: move the first day later, or plan the year in two parts.`
-                  : 'Check the longest cycle, the sessions a week and the longest session.'}
-          </p>
-        )}
-        <div className="seg-controls">
-          <button type="button" className="select-btn" onClick={fill} disabled={!guideOk}>Fill the plan</button>
-        </div>
-        <p className="hint">
-          The sessions it writes are common rowing sessions for each block, growing week by week. They are a starting
-          point, not a published programme.{' '}
+          A starting point, not a published programme.{' '}
           {fit
-            ? `Each week is then fitted to the block's target from your Profile tab. Reps are added to or taken off the UT1, AT, TR and AN sets to match the target's mix, and a zone the week lacks is added as a short set. Easy rowing is added to the easy rows, then as steady rowing around the main set on harder days: up to 30 minutes before it, and beyond that 20 minutes before and the rest after. No session goes past the longest you allow, and a week is never made shorter than first written. Test weeks are left as they are.`
-            : `Add a result on the Profile tab and the guide will also fit each week's time in zone to the block's target.`}{' '}
-          Each week below shows how its time in zone compares with the target.
-        </p>
+            ? "Each week is fitted to the block's target from your Profile tab and shows how it compares."
+            : "Add a result on the Profile tab and each week will be fitted to the block's target."}{' '}
+          AT, TR and AN stroke rates are set from your 2K race rate of {raceRate} on the Profile tab. A plan keeps the
+          rates it was filled with: fill it again after changing that rate.
+          </p>
+        </div>
+
+        <details className="plan-guide-more">
+          <summary>More about these choices</summary>
+          <dl>
+            <dt>Cycles</dt>
+            <dd>
+              One run through the three blocks is a cycle. A plan longer than the longest cycle you allow, such as a
+              whole winter, is split into several, and each can end on a test so rowers can bring their profile up to
+              date.
+            </dd>
+            <dt>Erg session days</dt>
+            <dd>
+              Every week keeps to the days you pick, with the harder sessions spread apart so an easy day or a day off
+              sits between them. A day with two sessions gets {ATR_SECOND_SESSION_MINUTES} minutes of steady rowing as
+              its second, which is not made longer when the week is fitted to its block. The week of a test is counted
+              back from the test on your days only; the test itself is on the date you set, whichever day that is.
+            </dd>
+            <dt>Longest session</dt>
+            <dd>
+              The most rowing in one session, rests not counted. The guide's own rows run to 90 minutes: at a lower
+              limit they are cut to it, easy rowing first, and a week that needs more easy rowing than its sessions
+              can hold has hard reps taken off instead.
+            </dd>
+            <dt>Longest steady piece</dt>
+            <dd>
+              In a session of an hour or more, steady rowing is written in pieces with a minute's break between them,
+              to stand up and straighten the back. A shorter session is left in one piece. World Rowing's 2021
+              guidance on low back pain links erg sessions of more than {ATR_BACK_PAIN_PIECE_MINUTES} minutes without a
+              break to a higher risk of back pain.
+            </dd>
+            <dt>UT2 rows</dt>
+            <dd>
+              Rate steps go 5 minutes at rate 18, 3 at 20 and 2 at 22, over and over. Drills are 2 minutes at rate 18
+              at every 10-minute mark, a different drill each time, shown to the rower in square brackets; row them
+              light and ignore the split. Pieces by distance are the nearest 500 m to the piece's minutes at{' '}
+              {fit ? 'your' : "the rower's"} UT2 pace{fit ? '' : ', so they need a profile'}. Steady rowing around a
+              harder set, and the week of a test, stay plain.
+            </dd>
+            <dt>Ladders, pyramids and castles</dt>
+            <dd>
+              The ticked shapes are taken in turn, one session a week in the accumulation and transmutation blocks;
+              the week's other hard sessions, the taper and test weeks stay plain. Each piece keeps its length and
+              rest. A castle goes 2 minutes at 96% and 2 at 104% of AT power, so it stays in AT. A ladder or pyramid
+              steps through the zone below and the zone above, so check those weeks against the block's target once
+              the plan is filled. There is no evidence that these shapes train better than plain pieces of the same
+              work; they are here for variety and for practice at changing pace.
+            </dd>
+            <dt>How a week is fitted</dt>
+            <dd>
+              The sessions are common rowing sessions for each block, growing week by week. Reps are added to or
+              taken off the UT1, AT, TR and AN sets to match the target's mix, and a zone the week lacks is added as
+              a short set. Easy rowing is added to the easy rows, then as steady rowing around the main set on harder
+              days: up to 30 minutes before it, and beyond that 20 minutes before and the rest after. No session goes
+              past the longest you allow, and a week is never made shorter than first written. Test weeks are left as
+              they are.
+            </dd>
+          </dl>
+        </details>
       </details>
+
+      {/* The weeks under the guide are the plan itself. Until it has a
+          session, say why they are empty and why it cannot be saved. */}
+      <div className="plan-weeks-head">
+        <h3>The plan, week by week</h3>
+        <p className="hint">
+          {hasSessions(plan)
+            ? 'Change any session, add your own, or move a week to another block.'
+            : 'Empty so far, so there is nothing to save. Fill it with the guide above, or type sessions into the days below.'}
+        </p>
+      </div>
 
       <label className="field plan-start">
         <span>First week starts (Monday)</span>
@@ -616,7 +721,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
                 <p className="plan-bcheck-numbers">
                   {TRAINING_ZONES.map((z) => (
                     <span key={z}>
-                      <span className={`zone-text-${z.toLowerCase()}`}>{z}</span> {shares[z]}%
+                      <span className={`zone-text-${z.toLowerCase()}`}><Term term={z} /></span> {shares[z]}%
                       {target && <span className="plan-bcheck-target"> ({target[z]}%)</span>}
                     </span>
                   ))}
@@ -639,7 +744,7 @@ export function PlanBuilder({ fit, targets, initial, library, onSave, saveLabel 
           in seven days. A session counts as hard with at least {THRESHOLD_MIN_SECONDS / 60} minutes in AT or above
           (threshold), or at least {HIGH_MIN_SECONDS / 60} minutes in TR or AN (high intensity). The gaps looked for are
           about 24 hours after threshold work and 48 after high intensity, with sessions a day apart taken as 24 hours
-          apart. These are the Review tab's rules, and they are guides: a flag is a prompt to look, not a mistake.
+          apart. These are the Logbook tab's rules, and they are guides: a flag is a prompt to look, not a mistake.
         </p>
       )}
 

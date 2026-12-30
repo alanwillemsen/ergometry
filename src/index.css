@@ -16,6 +16,24 @@
   --zone-at: #e0a92a;
   --zone-tr: #e58f73;
   --zone-an: #cf5a45;
+  /* The same zones as words on a plain background: dark enough to read
+     (4.5:1 or better on the panel and on the grey rows). */
+  --zone-ut2-text: #2a5db0;
+  --zone-ut1-text: #756100;
+  --zone-at-text: #935600;
+  --zone-tr-text: #b14526;
+  --zone-an-text: #a3231a;
+  /* The race drawings on the Profile tab. */
+  --race-water: #e3f2fd;
+  --race-water-edge: #90caf9;
+  --race-held: #b9dcf7;
+  --race-faded: #d9d9d9;
+  --race-split-ink: #1a2b3c;
+  --race-ink-1: #1f7a7a;
+  --race-ink-2: #8a5a00;
+  --race-ink-3: #c0304f;
+  --race-rower-filter: none;
+  --race-flag: #c9400f;
 
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
@@ -43,6 +61,21 @@
     --accent-fg: #111;
     --accent-bg: rgba(255, 255, 255, 0.06);
     --accent-border: rgba(255, 255, 255, 0.2);
+    --zone-ut2-text: #6f9be0;
+    --zone-ut1-text: #e6cf6a;
+    --zone-at-text: #e0a92a;
+    --zone-tr-text: #e58f73;
+    --zone-an-text: #e0705c;
+    --race-water: #16283a;
+    --race-water-edge: #2d4a66;
+    --race-held: #2b4d6d;
+    --race-faded: #3a3a3a;
+    --race-split-ink: #f0f0f0;
+    --race-ink-1: #5cc4c4;
+    --race-ink-2: #e0b050;
+    --race-ink-3: #f07090;
+    --race-rower-filter: invert(1) brightness(1.6);
+    --race-flag: #ff7043;
   }
 }
 :root[data-theme='dark'] {
@@ -56,6 +89,21 @@
   --accent-fg: #111;
   --accent-bg: rgba(255, 255, 255, 0.06);
   --accent-border: rgba(255, 255, 255, 0.2);
+  --zone-ut2-text: #6f9be0;
+  --zone-ut1-text: #e6cf6a;
+  --zone-at-text: #e0a92a;
+  --zone-tr-text: #e58f73;
+  --zone-an-text: #e0705c;
+  --race-water: #16283a;
+  --race-water-edge: #2d4a66;
+  --race-held: #2b4d6d;
+  --race-faded: #3a3a3a;
+  --race-split-ink: #f0f0f0;
+  --race-ink-1: #5cc4c4;
+  --race-ink-2: #e0b050;
+  --race-ink-3: #f07090;
+  --race-rower-filter: invert(1) brightness(1.6);
+  --race-flag: #ff7043;
   color-scheme: dark;
 }
 :root[data-theme='light'] { color-scheme: light; }
@@ -92,38 +140,59 @@ body { margin: 0; }
 }
 .app-header {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
-
-/* How-it-works disclosure */
-.how-it-works {
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 0.875rem;
-  color: var(--text);
-}
-.how-it-works > summary {
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--text-h);
-  list-style: revert;
-  padding: 2px 0;
-}
-.how-it-works > summary:hover { color: var(--accent); }
-.how-it-works[open] > summary { margin-bottom: 8px; }
-.how-it-works ol {
-  margin: 0 0 8px;
-  padding-left: 20px;
+.app-title {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+}
+/* Help, at the head of every screen. */
+.app-help {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  box-sizing: border-box;
+  margin-top: 4px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: none;
+  color: var(--text-h);
+  font: 500 0.875rem var(--sans);
+  cursor: pointer;
+}
+.app-help:hover { border-color: var(--accent-border); background: var(--accent-bg); }
+.app-help:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+
+/* Help: what the app does, step by step, and the glossary, in a dialog. The
+   science write-up is read in the same dialog, a little wider. */
+.modal.help-dialog.is-science { max-width: 780px; }
+.help-dialog .modal-header .view-back-btn { margin-left: -8px; }
+.help-body > .nerd-guide { max-width: 680px; padding: 4px 0 8px; }
+.help-body { display: flex; flex-direction: column; gap: 28px; }
+.help-body > section { display: flex; flex-direction: column; gap: 12px; }
+.help-body > section > h3 { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--text-h); }
+.help-body .hint, .help-intro { margin: 0; }
+.help-intro { font-size: 0.875rem; line-height: 1.5; color: var(--text); }
+.help-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.875rem;
   line-height: 1.5;
 }
-.how-it-works ol strong { color: var(--text-h); font-weight: 600; }
-.how-it-works > p { margin: 0; }
+.help-steps strong { color: var(--text-h); font-weight: 600; }
+.help-steps strong .link-button { font: inherit; }
+.help-steps em, .help-more em { font-style: normal; color: var(--text-h); }
+.help-more { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 0.875rem; line-height: 1.5; }
 
 /* Short panel intro under each h2 */
 .panel-intro {
@@ -134,7 +203,61 @@ body { margin: 0; }
 }
 .panel-intro em { font-style: normal; color: var(--text-h); }
 
-/* Tab navigation */
+/* What a feature gives you, listed where it has not been set up yet. */
+.empty-what {
+  margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px;
+  font-size: 0.875rem; line-height: 1.45; color: var(--text); max-width: 34rem;
+}
+.empty-what li { padding-left: 14px; border-left: 2px solid var(--border); }
+.empty-what strong { color: var(--text-h); font-weight: 600; }
+.empty-what-action { align-self: flex-start; }
+.pm5-cta .empty-what { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
+
+/* Profile: the line a first visit gets, saying where to begin. */
+.start-here {
+  margin: 0; padding: 10px 12px; font-size: 0.875rem; line-height: 1.5;
+  border-left: 3px solid var(--accent); background: var(--accent-bg); border-radius: 0 6px 6px 0;
+}
+.start-here strong { color: var(--text-h); }
+.start-here .link-button { font-size: inherit; }
+
+/* Profile: one style for the headings inside the panel. */
+.profile-heading { margin: 0; font-size: 0.9375rem; font-weight: 600; color: var(--text-h); }
+
+/* Profile: the parts that stay folded until asked for. The note at the right
+   of each keeps its main figures in view while it is closed. */
+.profile-sections { display: flex; flex-direction: column; border-top: 1px solid var(--border); }
+.profile-section { border-bottom: 1px solid var(--border); }
+.profile-section > summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px;
+  min-height: 44px; box-sizing: border-box; padding: 11px 0;
+  cursor: pointer; list-style: none;
+}
+.profile-section > summary::-webkit-details-marker { display: none; }
+.profile-section-title { font-size: 0.9375rem; font-weight: 600; color: var(--text-h); }
+.profile-section-title::before {
+  content: ''; display: inline-block; width: 0.45em; height: 0.45em; margin: 0 0.7em 0.12em 0.15em;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform 0.15s;
+}
+.profile-section[open] > summary .profile-section-title::before { transform: rotate(45deg); }
+.profile-section > summary:hover .profile-section-title { color: var(--accent); }
+.profile-section-note { margin-left: auto; font-family: var(--mono); font-size: 0.8125rem; color: var(--text); text-align: right; }
+.profile-section-note .error { font-family: var(--sans); }
+.profile-section-body { display: flex; flex-direction: column; gap: 12px; padding: 2px 0 18px; }
+.profile-section-body > .zone-settings, .profile-section-body > .block-targets, .profile-section-body > .rate-hints { margin-top: 0; }
+/* Under the race stroke rate: the way to the stroke sliders, which start from it. */
+.rate-try { margin: 0; font-size: 0.875rem; line-height: 1.5; color: var(--text); }
+/* The link wraps on a phone: its lines start at the left, as the text around it does. */
+.rate-try .link-button { font-size: inherit; font-weight: 600; text-align: left; }
+.rate-try .help-icon { margin-right: 6px; vertical-align: -3px; }
+@media (max-width: 600px) {
+  .profile-section-note { flex-basis: 100%; margin-left: 1.45em; text-align: left; }
+}
+
+/* The bar of sections. It is on every screen: along the top on a wide one,
+   and fixed to the foot of a phone, where a thumb reaches it. It stays under
+   the dialogs (50 and up) and the full-screen rowing display. */
 .tab-bar {
   display: flex;
   border-bottom: 2px solid var(--border);
@@ -144,6 +267,7 @@ body { margin: 0; }
   z-index: 10;
   gap: 0;
 }
+.tab-icon { display: none; }
 .tab-btn {
   flex: 1;
   padding: 12px 8px;
@@ -162,6 +286,36 @@ body { margin: 0; }
 .tab-btn.active {
   color: var(--accent);
   border-bottom-color: var(--accent);
+}
+.tab-btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
+@media (max-width: 600px) {
+  .tab-bar {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    border-bottom: 0;
+    border-top: 1px solid var(--border);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .tab-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    min-height: 54px;
+    padding: 7px 4px 6px;
+    margin: -1px 0 0;
+    border-bottom: 0;
+    border-top: 2px solid transparent;
+    font-size: 0.75rem;
+  }
+  .tab-btn.active { border-top-color: var(--accent); font-weight: 600; }
+  .tab-icon { display: block; }
+  /* Room for the bar under the last thing on the page. */
+  .app { padding-bottom: calc(86px + env(safe-area-inset-bottom)); }
 }
 
 /* Share profile button (inside Profile panel) */
@@ -479,6 +633,11 @@ code {
   font-size: 1rem;
   line-height: 1;
   touch-action: none;
+  /* Big enough to put a finger on. */
+  min-width: 28px;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
 }
 .drag-handle:focus-visible { outline: 2px solid var(--accent-border); border-radius: 3px; }
 .drag-handle:active { cursor: grabbing; }
@@ -503,6 +662,8 @@ code {
   padding: 2px 6px;
   border-radius: 4px;
   font-family: var(--sans);
+  min-width: 36px;
+  min-height: 32px;
 }
 .menu-trigger:hover { background: var(--accent-bg); }
 .menu-list {
@@ -533,12 +694,20 @@ code {
 .menu-list button:hover { background: var(--accent-bg); }
 .menu-list button.danger { color: var(--error); }
 .menu-list button:disabled { opacity: 0.4; cursor: default; }
+/* A name longer than two lines is cut short: one written as a whole plan's
+   shorthand would otherwise take over the card. The full name is its title. */
 .workout-card h3 {
   margin: 0;
   font-size: 0.875rem;
   color: var(--text-h);
   font-weight: 500;
   line-height: 1.3;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .card-split {
   font: 500 1.375rem/1 var(--mono);
@@ -571,8 +740,12 @@ code {
   font-size: 0.8125rem;
   padding: 0;
   font-family: var(--sans);
+  /* Underlined at rest, so it reads as a link inside a sentence. */
+  text-decoration: underline;
+  text-decoration-color: var(--accent-border);
+  text-underline-offset: 2px;
 }
-.link-button:hover { text-decoration: underline; }
+.link-button:hover { text-decoration-color: currentColor; }
 .link-button-danger { color: var(--error); }
 
 /* Workout list header with + Add button */
@@ -725,6 +898,9 @@ code {
   letter-spacing: 0.8px;
   text-align: center;
 }
+.view-header h2.is-name { text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
+.view-title { min-width: 0; text-align: center; }
+.view-length { margin: 2px 0 0; font-size: 0.8125rem; color: var(--text); }
 .view-header-spacer { /* keeps the title centered opposite the back button */ }
 .view-back-btn {
   justify-self: start;
@@ -740,11 +916,9 @@ code {
   font: 500 0.875rem var(--sans);
 }
 .view-back-btn:hover { color: var(--text-h); background: var(--accent-bg); }
-.view-tab-bar {
-  display: flex;
-  border-bottom: 2px solid var(--border);
-  gap: 0;
-}
+/* Workout or PM5: a switch, drawn like the plan's Month and Week. */
+.plan-viewpick.view-pick { align-self: center; }
+.view-pick .plan-viewpick-btn { min-width: 6.5rem; }
 .view-panel {
   background: var(--panel-bg);
   border: 1px solid var(--border);
@@ -775,8 +949,49 @@ code {
   font: 500 0.875rem var(--sans);
   cursor: pointer;
 }
-.view-primary-btn:hover,
 .view-secondary-btn:hover { background: var(--accent-bg); }
+/* The one action a screen is there for (save, edit, use this plan) is filled,
+   so it stands out from the cancel and delete beside it. */
+.view-primary-btn { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); padding: 7px 16px; }
+.view-primary-btn:hover:not(:disabled) { filter: brightness(1.15); }
+/* An action that throws something away. */
+.view-danger-btn { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); }
+.view-danger-btn:hover { background: color-mix(in srgb, var(--error) 10%, transparent); }
+
+/* How many times a row is rowed. */
+.seg-compact-reps { font-weight: 700; }
+.seg-reps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 0.8125rem; color: var(--text); }
+/* Each button is a filled box with a rule between it and the figure, so the
+   minus is read as a button and not as a sign on the number. */
+.seg-stepper {
+  display: inline-flex; align-items: stretch; overflow: hidden;
+  border: 1px solid var(--accent-border); border-radius: 6px; background: var(--panel-bg);
+}
+.seg-stepper-btn {
+  width: 36px; height: 32px; border: 0; border-radius: 0; background: var(--accent-bg); color: var(--text-h);
+  font: 600 1.125rem var(--sans); line-height: 1; cursor: pointer;
+}
+.seg-stepper-btn:first-child { border-right: 1px solid var(--accent-border); }
+.seg-stepper-btn:last-child { border-left: 1px solid var(--accent-border); }
+.seg-stepper-btn:hover:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
+/* Still a button when it cannot be pressed: only its sign fades. */
+.seg-stepper-btn:disabled { color: color-mix(in srgb, var(--text) 45%, transparent); cursor: default; }
+.seg-stepper-value {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 2.6ch; padding: 0 12px; font: 600 0.9375rem var(--mono); color: var(--text-h);
+}
+.seg-reps .link-button { margin-left: auto; }
+@media (max-width: 600px) {
+  .seg-reps .link-button { margin-left: 0; }
+}
+
+/* Read-only builder: an interval's figures as plain text, not as fields. */
+.seg-facts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: 0; font-size: 0.875rem; }
+.seg-facts > div { display: flex; gap: 6px; align-items: baseline; }
+.seg-facts dt { color: var(--text); font-size: 0.8125rem; }
+.seg-facts dd { margin: 0; color: var(--text-h); font-family: var(--mono); font-weight: 600; }
+.seg-facts-notes { flex-basis: 100%; }
+.seg-facts-notes dd { font-family: var(--sans); font-weight: 400; }
 
 /* Read-only builder: keep inputs legible but clearly non-interactive */
 .builder.is-readonly input[type='text']:disabled,
@@ -795,7 +1010,7 @@ code {
 }
 .app-footer p { margin: 0; }
 .app-footer code { font-size: 0.75rem; }
-.footer-links { margin-top: 6px; }
+.footer-links { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .footer-links a {
   color: var(--text);
   text-decoration: none;
@@ -881,7 +1096,7 @@ code {
 .seg-compact-zone { min-width: 3.2ch; font-weight: 600; }
 /* On a narrow row the rest drops to a second line instead of being cut off. */
 .seg-compact-text { flex: 1 1 0; min-width: 0; line-height: 1.35; }
-.seg-compact-rest { display: inline-block; white-space: nowrap; }
+.seg-compact-rest, .seg-compact-rate { display: inline-block; white-space: nowrap; }
 .seg-compact-chev { color: var(--text); }
 .seg-compact-bar { height: 3px; border-radius: 0; }
 .seg-collapse { font-size: 0.875rem; }
@@ -900,7 +1115,7 @@ code {
 }
 .seg-actions {
   display: flex;
-  gap: 4px;
+  gap: 6px;
 }
 .icon-btn {
   background: none;
@@ -913,6 +1128,9 @@ code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  /* Big enough to put a finger on, and to tell apart from its neighbour. */
+  min-width: 32px;
+  min-height: 32px;
 }
 .icon-btn:hover { color: var(--text-h); background: var(--accent-bg); }
 .icon-btn:focus-visible { outline: 2px solid var(--accent-border); }
@@ -1187,7 +1405,7 @@ code {
   font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.04em;
-  padding: 3px 8px;
+  padding: 5px 10px;
   border: 1px solid var(--accent-border);
   border-radius: 999px;
   background: transparent;
@@ -1215,7 +1433,7 @@ code {
 .band-pill.zone-pill-tr.is-active { background: var(--zone-tr); border-color: var(--zone-tr); color: #111; }
 .band-pill.zone-pill-an.is-active { background: var(--zone-an); border-color: var(--zone-an); color: #111; }
 /* Best effort is selected and this is the zone it lands in. */
-.band-pill.is-landed { border-width: 2px; padding: 2px 7px; color: var(--text-h); }
+.band-pill.is-landed { border-width: 2px; padding: 4px 9px; color: var(--text-h); }
 
 /* Pace bar: where an interval's split sits against LT1, LT2 and VO2max.
    The inner box is inset by half the thumb so a dragged thumb's centre lines
@@ -1367,6 +1585,8 @@ code {
 }
 .redline-caption { font-size: 0.75rem; letter-spacing: 0; text-transform: none; color: var(--text-h); white-space: nowrap; }
 .redline-bar-unused { position: absolute; top: 0; bottom: 0; right: 0; background: var(--border); }
+/* On a row of repeats: where each earlier rep left the reserve. */
+.redline-bar-rep { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--panel-bg); }
 .redline-indicator.is-over .redline-caption { color: var(--error); }
 
 /* Work-time-at-Redline-level bars. One measure, one hue; values are printed
@@ -1428,11 +1648,11 @@ code {
 .zone-chip-tr { background: color-mix(in srgb, var(--zone-tr) 38%, transparent); }
 .zone-chip-an { background: color-mix(in srgb, var(--zone-an) 48%, transparent); }
 .card-rep-zone { display: inline-block; min-width: 3.2ch; margin-right: 6px; font-weight: 600; }
-.zone-text-ut2 { color: var(--zone-ut2); }
-.zone-text-ut1 { color: var(--zone-ut1); }
-.zone-text-at { color: var(--zone-at); }
-.zone-text-tr { color: var(--zone-tr); }
-.zone-text-an { color: var(--zone-an); }
+.zone-text-ut2 { color: var(--zone-ut2-text); }
+.zone-text-ut1 { color: var(--zone-ut1-text); }
+.zone-text-at { color: var(--zone-at-text); }
+.zone-text-tr { color: var(--zone-tr-text); }
+.zone-text-an { color: var(--zone-an-text); }
 
 /* ── Rowing display (fullscreen, landscape, huge type) ────────────────────── */
 .rowing-display {
@@ -1893,7 +2113,6 @@ code {
   margin: 0 auto;
   padding: 28px 22px 80px;
   line-height: 1.6;
-  counter-reset: nerd-section;
 }
 .nerd-guide section { margin-top: 28px; }
 .nerd-guide p {
@@ -1930,7 +2149,19 @@ code {
   display: block;
 }
 .nerd-back:hover { text-decoration: underline; }
-.nerd-header .nerd-back { float: left; margin-top: 4px; }
+/* Back sits on a line of its own, so the title below it is centred. */
+.nerd-header .nerd-back { margin: 0 0 10px; }
+
+/* Contents: two columns where there is room. */
+.nerd-toc { margin-top: 20px; font-family: var(--sans); }
+.nerd-toc h2 { font-size: 0.875rem; letter-spacing: 0.12em; text-transform: uppercase; margin: 0 0 6px; color: var(--text); font-family: var(--sans); }
+.nerd-guide .nerd-toc ol { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 28px; }
+.nerd-guide .nerd-toc li { break-inside: avoid; margin: 0; padding: 4px 0; }
+.nerd-toc .link-button { font-size: 0.9375rem; text-align: left; line-height: 1.35; }
+.nerd-guide h2[id] { scroll-margin-top: 16px; }
+@media (max-width: 600px) {
+  .nerd-guide .nerd-toc ol { columns: 1; }
+}
 
 .nerd-abstract {
   margin-top: 24px;
@@ -1954,12 +2185,6 @@ code {
   margin: 0 0 6px;
   color: var(--text-h);
   letter-spacing: -0.005em;
-}
-/* Auto-numbered section headings (skip the abstract and references). */
-.nerd-guide section:not(.nerd-abstract):not(.nerd-refs) h2::before {
-  counter-increment: nerd-section;
-  content: counter(nerd-section) ". ";
-  color: var(--text);
 }
 
 .nerd-guide .eq {
@@ -2058,7 +2283,7 @@ code {
 .squad-table td.is-over { color: var(--error); }
 
 @media print {
-  .app-header, .how-it-works, .tab-bar, .app-footer, .squad-controls, .squad-print-btn,
+  .app-header, .tab-bar, .app-footer, .squad-controls, .squad-print-btn,
   .panel > h2 { display: none !important; }
   .panel { border: 0; padding: 0; background: transparent; }
   .squad-table-wrap { overflow: visible; }
@@ -2090,6 +2315,20 @@ code {
 .zone-table .zone-ref { color: var(--text); font-size: 0.8125rem; }
 .zone-table tr.is-boundary th, .zone-table tr.is-boundary td { border-bottom: 2px solid var(--accent-border); }
 .zone-table tr:not(.is-boundary) th { font-weight: 500; padding-left: 20px; }
+/* On a phone the basis of each level goes on a line of its own under it,
+   instead of in a column one word wide. */
+@media (max-width: 600px) {
+  .zone-levels, .zone-levels thead, .zone-levels tbody { display: block; }
+  .zone-levels tr { display: grid; grid-template-columns: 5.5rem 1fr 1fr; align-items: center; }
+  .zone-levels th, .zone-levels td { border-bottom: 0; padding: 6px 4px; }
+  .zone-levels tr.is-boundary th, .zone-levels tr.is-boundary td { border-bottom: 0; }
+  .zone-levels thead th:last-child { display: none; }
+  .zone-levels tbody tr { border-bottom: 1px solid var(--border); padding: 2px 0 6px; }
+  .zone-levels tbody tr.is-boundary { border-bottom: 2px solid var(--accent-border); }
+  .zone-levels .zone-ref { grid-column: 1 / -1; padding-top: 0; }
+  .zone-levels tr:not(.is-boundary) th { padding-left: 14px; }
+  .zone-levels tr:not(.is-boundary) .zone-ref { padding-left: 14px; }
+}
 .zone-lactate summary { cursor: pointer; font-size: 0.875rem; color: var(--text-h); }
 .zone-lactate .twok-inputs { margin: 8px 0; }
 .zone-settings .link-button { align-self: flex-start; font-size: 0.8125rem; }
@@ -2119,13 +2358,13 @@ code {
 
 /* Profile: predicted results for the standard tests. */
 .test-predictions { margin-top: 20px; }
-.test-predictions h3 { margin: 0 0 4px; }
+.test-predictions h3 { margin-bottom: 4px; }
 .test-predictions td { font-family: var(--mono); }
 .test-predictions .zone-table tr th { padding-left: 8px; }
 
 /* Stroke trade-offs: sliders inside "How it works". */
-/* An expander inside How it works, sharing the glossary's look. */
-.stroke-body { display: flex; flex-direction: column; gap: 8px; line-height: 1.5; }
+/* The sliders: split, rate, length, force and drag. */
+.stroke-body { display: flex; flex-direction: column; gap: 8px; font-size: 0.875rem; line-height: 1.5; }
 .stroke-body p { margin: 0; }
 .stroke-rows { display: flex; flex-direction: column; gap: 2px; }
 .stroke-row { padding: 5px 6px; border-radius: 6px; }
@@ -2135,14 +2374,16 @@ code {
   100% { background: transparent; }
 }
 .stroke-row-top { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-bottom: 2px; }
-.stroke-row-top label { font-weight: 600; color: var(--text-h); }
+/* The name shares the line with its lock and wraps inside its own space,
+   so a long one does not drop the lock onto a line by itself. */
+.stroke-row-top label { flex: 1 1 6rem; min-width: 0; font-weight: 600; color: var(--text-h); }
 .stroke-row.is-locked label, .stroke-row.is-locked input { opacity: 0.55; }
 .stroke-value { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-h); }
 .stroke-row input[type='range'] { display: block; width: 100%; margin: 0; cursor: pointer; accent-color: var(--accent); }
 .stroke-row input[type='range']:disabled { cursor: not-allowed; }
 .stroke-lock {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 26px; padding: 0; line-height: 0; cursor: pointer;
+  width: 32px; height: 32px; padding: 0; line-height: 0; cursor: pointer;
   background: var(--panel-bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px;
 }
 .stroke-lock:hover { border-color: var(--accent-border); color: var(--text-h); }
@@ -2157,14 +2398,10 @@ code {
 .stroke-meter-note { font-size: 0.8125rem; line-height: 1.4; }
 
 /* Glossary: a second expander inside "How it works". */
-.glossary { margin: 8px 0; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.glossary > summary { cursor: pointer; color: var(--text-h); font-weight: 500; }
-.glossary > summary:hover { color: var(--accent); }
-.glossary[open] > summary { margin-bottom: 8px; }
+.glossary { font-size: 0.875rem; color: var(--text); }
 /* Two expanders in a row share one rule between them. */
-.glossary + .glossary { margin-top: -8px; border-top: 0; }
-.glossary h3 { margin: 12px 0 4px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 500; color: var(--text); }
-.glossary section:first-of-type h3 { margin-top: 4px; }
+.glossary h3 { margin: 16px 0 6px; font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 500; color: var(--text); }
+.glossary section:first-of-type h3 { margin-top: 0; }
 .glossary dl { margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .glossary dl > div { display: grid; grid-template-columns: 8.5rem 1fr; gap: 10px; line-height: 1.45; }
 .glossary dt { font-weight: 600; }
@@ -2362,13 +2599,25 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
 .block-targets .zone-table tbody th { padding-left: 8px; }
 .block-targets-bad { color: var(--error); font-weight: 600; }
 .block-targets .zone-table td:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* On a phone five inputs and a name do not fit in one row, so each block's
+   name goes on a line of its own above its inputs. */
 @media (max-width: 600px) {
-  .block-targets .zone-table th, .block-targets .zone-table td { padding: 6px 3px; }
-  .block-targets .zone-table input[type='number'] { width: 2.6rem; padding-left: 2px; padding-right: 2px; }
-  .block-targets .zone-table { font-size: 0.75rem; }
+  .block-targets .zone-table, .block-targets .zone-table thead, .block-targets .zone-table tbody { display: block; }
+  .block-targets .zone-table tr {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 3.25rem; column-gap: 4px; align-items: center;
+  }
+  .block-targets .zone-table th, .block-targets .zone-table td { padding: 4px 0; border-bottom: 0; }
+  .block-targets .zone-table thead th { white-space: nowrap; letter-spacing: 0; text-align: left; padding-left: 4px; }
+  .block-targets .zone-table thead th:first-child { display: none; }
+  .block-targets .zone-table thead th:last-child, .block-targets .zone-table td:last-child { text-align: right; }
+  .block-targets .zone-table tbody th { grid-column: 1 / -1; padding: 8px 0 0; }
+  .block-targets .zone-table tbody tr { padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .block-targets .zone-table tr.is-boundary th, .block-targets .zone-table tr.is-boundary td { border-bottom: 0; }
+  .block-targets .zone-table input[type='number'] { width: 100%; box-sizing: border-box; padding-left: 4px; padding-right: 2px; }
 }
 
 /* Race finish drawing in the model details */
+.race-finish-wrap { width: 100%; }
 .race-finish {
   display: block;
   width: 100%;
@@ -2376,18 +2625,25 @@ button.review-day:hover { outline: 2px solid var(--accent-border); outline-offse
   margin: 4px 0;
   font-family: var(--sans);
 }
-.race-finish-line { font-size: 11px; font-weight: 700; fill: #ff5722; }
+/* Lettering is in px: the drawings are laid out at their real width, so
+   these are the sizes on screen. */
+.race-finish-line { font-size: 12px; font-weight: 700; fill: var(--race-flag); }
 .race-finish-boat { font-size: 12px; font-weight: 700; }
-.race-finish-mark { font-size: 10px; fill: var(--text); }
+.race-finish-mark { font-size: 12px; fill: var(--text); }
 .race-finish-gap { font-size: 12px; font-weight: 700; fill: var(--text-h); }
 .race-finish-rule, .race-finish-rule line { stroke: var(--text); stroke-width: 1; }
 .race-finish-grid { stroke-dasharray: 2 3; opacity: 0.5; }
 .race-finish-lane { fill: var(--text-h); }
-.race-finish-held { fill: #b9dcf7; }
-.race-finish-faded { fill: #d9d9d9; }
-.race-finish-split { font: 700 13px var(--mono); fill: #1a2b3c; }
+.race-finish-water { fill: var(--race-water); stroke: var(--race-water-edge); }
+.race-finish-rower { filter: var(--race-rower-filter); }
+.race-finish-ink-1 { fill: var(--race-ink-1); }
+.race-finish-ink-2 { fill: var(--race-ink-2); }
+.race-finish-ink-3 { fill: var(--race-ink-3); }
+.race-finish-held { fill: var(--race-held); }
+.race-finish-faded { fill: var(--race-faded); }
+.race-finish-split { font: 700 13px var(--mono); fill: var(--race-split-ink); }
 .race-finish-empty { stroke: #ff5722; stroke-width: 3; }
-.race-finish-empty-label { font-size: 11px; font-weight: 700; fill: #ff5722; }
+.race-finish-empty-label { font-size: 12px; font-weight: 700; fill: var(--race-flag); }
 
 /* Profile: the 2K race rate. */
 .rate-hints { margin-top: 16px; }
@@ -2423,6 +2679,7 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-session-split { font: 500 0.9375rem var(--mono); color: var(--accent); white-space: nowrap; }
 .plan-session-split .unit { font-size: 0.75rem; font-weight: 400; color: var(--text); }
 .plan-session-meta { flex-basis: 100%; font-size: 0.8125rem; color: var(--text); }
+.plan-session-body { font-family: var(--mono); overflow-wrap: anywhere; text-align: left; }
 .plan-chip-test { background: color-mix(in srgb, var(--text) 22%, transparent); }
 
 /* Today stands out from the week below it. */
@@ -2455,6 +2712,8 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
   border: 1px solid var(--border); border-radius: 6px; background: var(--panel-bg);
   font: 400 0.75rem var(--sans); color: var(--text);
 }
+/* A double tap on a day opens it, so it must not zoom the page. */
+.plan-cell { touch-action: manipulation; }
 .plan-cell:hover { border-color: var(--accent-border); }
 .plan-cell:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
 .plan-cell.is-outside { opacity: 0.45; }
@@ -2542,16 +2801,43 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-builder .plan-nav { gap: 8px; }
 .plan-guide { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-guide > summary { cursor: pointer; font-size: 0.875rem; color: var(--text-h); font-weight: 600; }
-.plan-guide-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 14px; margin: 10px 0; }
+/* Fields sit on the bottom of their row, so the boxes line up when one label runs to a second line. */
+.plan-guide-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); align-items: end; gap: 10px 14px; margin: 10px 0; }
 .plan-builder .field input[type='text'], .plan-builder .field input[type='number'], .plan-builder .field select, .plan-bweek-block {
   padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; box-sizing: border-box;
   background: var(--panel-bg); color: var(--text-h); font: 400 0.875rem var(--sans);
 }
 .plan-builder .field input, .plan-builder .field select { width: 100%; }
+/* One height for every box of the form: a menu is otherwise a little taller than a number beside it. */
+.plan-builder .field input[type='text'], .plan-builder .field input[type='number'], .plan-builder .field select { height: 34px; }
 .plan-guide-variety { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; padding: 0; border: 0; font-size: 0.875rem; color: var(--text-h); }
 .plan-guide-variety legend { padding: 0; margin-bottom: 4px; font-size: 0.8125rem; color: var(--text); }
 .plan-guide-variety label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .plan-guide-layout { margin: 0 0 8px; font-size: 0.875rem; color: var(--text-h); }
+/* Erg session days: a row of the seven days, pressed when there is a session. It takes a row of the form to itself. */
+.plan-guide-days { grid-column: 1 / -1; min-width: 0; margin: 0; padding: 0; border: 0; }
+.plan-guide-days legend { padding: 0; margin-bottom: 4px; font-size: 0.8125rem; color: var(--text); }
+.plan-guide-days .hint, .plan-guide-days .error { margin: 6px 0 0; }
+.plan-daypick { display: flex; gap: 4px; max-width: 26rem; }
+.plan-daypick button {
+  flex: 1 1 0; min-width: 0; min-height: 36px; padding: 6px 0; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--panel-bg); color: var(--text); font: 500 0.8125rem var(--sans); cursor: pointer;
+}
+.plan-daypick button:hover { border-color: var(--accent-border); }
+.plan-daypick button:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
+.plan-daypick button:disabled { opacity: 0.4; cursor: default; }
+.plan-daypick button:disabled:hover { border-color: var(--border); }
+.plan-daypick-label { display: block; margin: 8px 0 4px; font-size: 0.8125rem; color: var(--text); }
+.plan-guide-days > .link-button { display: block; margin-top: 6px; font-size: 0.8125rem; }
+.plan-daypick button[aria-pressed='true'] { background: var(--accent-bg); border-color: var(--accent-border); color: var(--text-h); font-weight: 700; }
+.plan-guide-heading { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text); }
+.plan-guide .plan-guide-variety { margin-top: 10px; }
+.plan-guide .plan-guide-variety + .hint { margin-top: 0; }
+.plan-guide-more { margin-top: 12px; font-size: 0.8125rem; color: var(--text); }
+.plan-guide-more > summary { cursor: pointer; color: var(--text-h); }
+.plan-guide-more dl { margin: 8px 0 0; }
+.plan-guide-more dt { margin-top: 8px; font-weight: 600; color: var(--text-h); }
+.plan-guide-more dd { margin: 2px 0 0; line-height: 1.45; }
 .plan-start { max-width: 240px; }
 .plan-bweek { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-bweek-dates { font-weight: 400; color: var(--text); font-size: 0.8125rem; margin-left: 4px; }
@@ -2567,18 +2853,35 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-bsession input:focus { outline: 2px solid var(--accent-border); outline-offset: -1px; }
 .plan-bread { flex: 0 0 2.6rem; text-align: center; }
 .plan-bread-text { font-size: 0.75rem; color: var(--text); }
-.plan-badd { align-self: flex-start; font-size: 0.8125rem; padding: 4px 0; }
+/* An action on a line of its own, not a link in a sentence: no underline at rest. */
+.plan-badd { align-self: flex-start; font-size: 0.8125rem; padding: 4px 0; text-decoration: none; }
+.plan-badd:hover { text-decoration: underline; }
 .plan-bcheck { margin-top: 6px; }
 .plan-bcheck-numbers { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 0.8125rem; color: var(--text-h); font-variant-numeric: tabular-nums; }
 .plan-bcheck-numbers > span > span:first-child { font-weight: 600; }
 .plan-bcheck-target { color: var(--text); }
 @media (max-width: 600px) {
-  .plan-bsession input, .plan-builder .field input, .plan-builder .field select, .plan-bweek-block { font-size: 16px; }
+  /* 16px, or an iPhone zooms the page when the box is tapped. */
+  .plan-bsession input, .plan-builder .field input[type='text'], .plan-builder .field input[type='number'], .plan-builder .field select, .plan-bweek-block { font-size: 16px; }
+  .plan-builder .field input[type='text'], .plan-builder .field input[type='number'], .plan-builder .field select { height: 38px; }
   .plan-bweek { padding: 10px 8px; }
   .plan-bread { flex-basis: 2.3rem; }
-  /* The day sits above its sessions, which need the full width for typing. */
-  .plan-bday { flex-direction: column; gap: 2px; }
+  /* The day sits above its sessions, which need the full width for typing.
+     Stretched, or the sessions take the width of their own contents and run
+     off the side of the week. */
+  .plan-bday { flex-direction: column; align-items: stretch; gap: 2px; }
   .plan-bday .plan-agenda-date { flex-basis: auto; padding-top: 2px; }
+  /* A session takes two lines: its text across the full width, where it can
+     be read and typed, and under it what it was read as, the picker and the
+     remove button. */
+  .plan-bsessions { gap: 6px; }
+  .plan-bsession { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 4px 8px; }
+  .plan-bsession input { grid-column: 1 / -1; grid-row: 1; width: 100%; box-sizing: border-box; }
+  .plan-bsession .plan-bread { grid-column: 1; grid-row: 2; justify-self: start; text-align: left; }
+  .plan-bsession .plan-bpick { grid-column: 2; grid-row: 2; }
+  .plan-bsession .icon-btn { grid-column: 3; grid-row: 2; }
+  /* The week's block takes the line under its name; its actions go under that, at the right. */
+  .plan-bweek .plan-bweek-block { flex: 1 1 100%; min-width: 0; }
 }
 .plan-bflags { margin-top: 8px; }
 /* A narrow picker beside each session box: only its arrow shows until opened. */
@@ -2590,7 +2893,8 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 }
 .plan-bpick:hover { border-color: var(--accent-border); }
 .plan-bpick option, .plan-bpick optgroup { text-indent: 0; }
-.plan-bdelete { color: var(--error); }
+.plan-bdelete { color: var(--error); border-color: color-mix(in srgb, var(--error) 45%, transparent); }
+.plan-bdelete:hover:not(:disabled) { background: color-mix(in srgb, var(--error) 10%, transparent); }
 /* The plan on screen is not the one being followed yet. */
 .plan-stale { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-left: 3px solid var(--zone-at); background: var(--accent-bg); border-radius: 0 6px 6px 0; font-size: 0.875rem; }
 .plan-stale p { margin: 0; line-height: 1.45; color: var(--text-h); }
@@ -2618,9 +2922,14 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-viewpick-btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: -2px; }
 .plan-day { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .plan-day h4 { margin: 0; font-size: 0.875rem; color: var(--text-h); }
+/* Brought into view when a day of the month is picked: clear of the bar of sections. */
+.plan-day, .plan-today { scroll-margin: 64px 0 12px; }
+@media (max-width: 600px) {
+  .plan-day, .plan-today { scroll-margin: 12px 0 calc(86px + env(safe-area-inset-bottom)); }
+}
 .plan-guide-fields .link-button { align-self: flex-start; font-size: 0.8125rem; }
 /* A date typed as 2027-01-31, with the browser's picker behind a button. */
-.iso-date { position: relative; display: flex; align-items: center; gap: 4px; }
+.iso-date { position: relative; display: flex; align-items: stretch; gap: 4px; }
 .iso-date input[type='text'] { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
 .iso-date input[aria-invalid] { border-color: var(--error); }
 .iso-date .icon-btn { flex: none; padding: 7px; border: 1px solid var(--border); border-radius: 6px; }
@@ -2645,8 +2954,6 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-cell[class*='plan-cell-'] { border-top: 3px solid var(--block); padding-top: 2px; }
 .plan-cell-num { display: flex; justify-content: space-between; align-items: baseline; }
 .plan-cell-block { font-weight: 700; font-size: 0.6875rem; color: var(--block); }
-.plan-block-key { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; font-size: 0.8125rem; color: var(--text); }
-.plan-block-key-item { display: inline-flex; align-items: baseline; gap: 5px; }
 .plan-swap-ask { max-width: 420px; }
 .plan-swap-ask p { margin: 0 0 10px; line-height: 1.45; }
 .plan-swap-ask .plan-swap-what { font-family: var(--mono); font-size: 0.8125rem; color: var(--text-h); }
@@ -2661,3 +2968,13 @@ button.plan-session:focus-visible { outline: 2px solid var(--accent-border); out
 .plan-vary-option strong { font-size: 0.875rem; }
 .plan-vary-text { font-family: var(--mono); color: var(--text-h); overflow-wrap: anywhere; }
 
+.plan-alt-heading { margin: 14px 0 6px; font-size: 0.875rem; color: var(--text-h); }
+.view-plan-day { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0 0 10px; font-size: 0.875rem; color: var(--text-h); }
+.view-plan-day .icon-btn { font-size: 1.25rem; line-height: 1; min-width: 32px; min-height: 32px; }
+.view-plan-day .icon-btn:disabled { opacity: 0.35; cursor: default; }
+.plan-weeks-head { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--border); }
+.plan-weeks-head h3 { margin: 0 0 2px; font-size: 0.9375rem; color: var(--text-h); }
+.plan-weeks-head .hint { margin: 0; }
+.plan-guide-fill { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--border); }
+.plan-guide-fill .hint { flex: 1 1 260px; margin: 0; }
+.plan-guide-more { margin-top: 16px; }

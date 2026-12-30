@@ -1,5 +1,4 @@
-import { groupIntervals } from './cardGrouping'
-import type { Band, Rep, Rest, Workout, WorkoutInterval, ZoneCap } from './workouts'
+import { intervalRate, parseRate, type Band, type Rep, type Rest, type Workout, type WorkoutInterval } from './workouts'
 
 // Workout shorthand: one line of text a coach can type into a spreadsheet
 // cell, read into a full workout.
@@ -13,6 +12,19 @@ import type { Band, Rep, Rest, Workout, WorkoutInterval, ZoneCap } from './worko
 //                               sets in brackets, rowed as one and repeated
 //   2' UT2 r18 [legs only]      a note for the rower in square brackets
 //   2K   or   6K test           a single piece
+//
+// Every pace target a workout can hold has a spelling, so any workout built
+// in the app can be written as a line of text and read back:
+//   2' 95% AT + 2' 105% AT      a share of a zone's target power (UT2, UT1 or AT)
+//   20' 92% CP                  a share of critical power
+//   3' 80% effort               a share of the way from critical power to all-out for the piece
+//   4 x 1k / 4' redline 70%     Redline (reserve used) at the end of the piece
+//   ... max redline 80%         last of all: a ceiling on Redline for the whole workout
+//
+// A long line can be given a short heading, which is what the rower sees:
+//   Threshold castle: 3 x (2' 96% AT r24 + 2' 104% AT r28) / 4'
+// The heading is whatever comes before the first colon followed by a space.
+// A long line with no heading is named by its pieces instead (see shortName).
 //
 // The reading is strict. Text with anything in it that is not understood is
 // not a workout at all (null), so "Water, 2 x 20' pieces" is never turned
@@ -113,11 +125,24 @@ function rateOf(lo: string, hi: string | undefined): Rate | false {
   return min >= 14 && max <= 50 && min <= max ? { min, max } : false
 }
 
-interface Mods {
-  band?: Band
-  zoneCap?: ZoneCap
+// A piece's pace target, at most one of: a band (with or without a share of
+// it), a capped best effort, a share of CP, an effort, or a Redline to reach.
+type Target = Pick<WorkoutInterval, 'band' | 'bandPercent' | 'zoneCap' | 'cpPercent' | 'effortPercent' | 'lockedWbalPercent'>
+
+interface Mods extends Target {
   rate?: Rate
   notes?: string
+}
+
+const TARGET_KEYS = ['band', 'bandPercent', 'zoneCap', 'cpPercent', 'effortPercent', 'lockedWbalPercent'] as const
+const hasTarget = (t: Target) => TARGET_KEYS.some((k) => t[k] !== undefined)
+function copyTarget(from: Target, to: Target): void {
+  if (from.band) to.band = from.band
+  if (from.bandPercent !== undefined) to.bandPercent = from.bandPercent
+  if (from.zoneCap) to.zoneCap = from.zoneCap
+  if (from.cpPercent !== undefined) to.cpPercent = from.cpPercent
+  if (from.effortPercent !== undefined) to.effortPercent = from.effortPercent
+  if (from.lockedWbalPercent !== undefined) to.lockedWbalPercent = from.lockedWbalPercent
 }
 
 // What follows the work and rest: zone, rate and a note in square brackets,
@@ -149,6 +174,30 @@ function takeMods(s: Scan): Mods | null {
       continue
     }
 
+    // "95% AT", "92% CP", "80% effort": a share of a zone's target, of critical power, or of all-out.
+    m = take(s, /^(\d{1,3}(?:\.\d+)?)\s?%\s?(?:of\s)?(cp|effort|ut2|ut1|at)(?![a-z\d])/i)
+    if (m) {
+      const share = Number(m[1])
+      if (zone || hasTarget(mods) || !(share > 0 && share <= 300)) return null
+      const base = m[2].toUpperCase()
+      if (base === 'CP') mods.cpPercent = share
+      else if (base === 'EFFORT') mods.effortPercent = share
+      else {
+        mods.band = base as Band
+        if (share !== 100) mods.bandPercent = share
+      }
+      continue
+    }
+
+    // "redline 70%": the reserve used by the end of the piece. The solver holds what is left.
+    m = take(s, /^(?:to\s)?redline\s?(\d{1,3}(?:\.\d+)?)\s?%/i)
+    if (m) {
+      const used = Number(m[1])
+      if (zone || hasTarget(mods) || used > 100) return null
+      mods.lockedWbalPercent = 100 - used
+      continue
+    }
+
     m = s.rest.match(ZONE_RE)
     if (m) {
       // A lower-case "at" before another zone or a rate is the word, not the zone.
@@ -159,7 +208,7 @@ function takeMods(s: Scan): Mods | null {
           continue
         }
       }
-      if (zone) return null
+      if (zone || hasTarget(mods)) return null
       zone = m[1].toUpperCase()
       s.rest = s.rest.slice(m[0].length)
       continue
@@ -245,10 +294,7 @@ function parseSet(text: string): WorkoutInterval[] | null {
       last.rest = rest
     }
     for (const iv of inner) {
-      if (!iv.band && !iv.zoneCap) {
-        if (mods.band) iv.band = mods.band
-        if (mods.zoneCap) iv.zoneCap = mods.zoneCap
-      }
+      if (!hasTarget(iv)) copyTarget(mods, iv)
       if (!iv.rate && mods.rate) iv.rate = mods.rate
     }
     unit = inner
@@ -261,8 +307,7 @@ function parseSet(text: string): WorkoutInterval[] | null {
     mods = takeMods(s)
     if (!mods) return null
     const iv: WorkoutInterval = { work, rest: rest ?? { kind: 'none' } }
-    if (mods.band) iv.band = mods.band
-    if (mods.zoneCap) iv.zoneCap = mods.zoneCap
+    copyTarget(mods, iv)
     if (mods.rate) iv.rate = mods.rate
     if (mods.notes) iv.notes = mods.notes
     unit = [iv]
@@ -290,20 +335,164 @@ function parseSets(text: string): WorkoutInterval[] | null {
   return out
 }
 
-/** The intervals a line of shorthand describes, or null when it is not one. */
-export function parseShorthand(text: string): WorkoutInterval[] | null {
+/** A line of shorthand as read. */
+export interface ShorthandReading {
+  /** The heading before the workout ("Threshold castle: ..."), or null when there is none. */
+  title: string | null
+  /** The workout itself, without the heading. */
+  body: string
+  intervals: WorkoutInterval[]
+  /** The ceiling on Redline for the whole workout, when one is written and below 100. */
+  maxRedline?: number
+}
+
+// The workout without a heading: its sets, and "max redline 80%" when it ends with that.
+function readBody(body: string): Pick<ShorthandReading, 'intervals' | 'maxRedline'> | null {
+  const m = body.match(/^(.*?)(?:\s?[,;])?\s+max\s?redline\s?(\d{1,3})\s?%$/i)
+  if (m && Number(m[2]) <= 100) {
+    const intervals = parseSets(m[1])
+    if (intervals) return { intervals, ...(Number(m[2]) < 100 ? { maxRedline: Number(m[2]) } : {}) }
+  }
+  const intervals = parseSets(body)
+  return intervals ? { intervals } : null
+}
+
+/**
+ * A line of shorthand read in full: its heading, its intervals and its
+ * ceiling on Redline. Null when the text is not a workout. The heading is the
+ * text before the first colon followed by a space, when it has a letter in it
+ * and what follows is a workout.
+ */
+export function readShorthand(text: string): ShorthandReading | null {
   const clean = normalize(text)
   if (clean === '') return null
-  return parseSets(clean)
+  const at = clean.indexOf(': ')
+  if (at > 0) {
+    const title = clean.slice(0, at).trim()
+    const body = clean.slice(at + 2).trim()
+    const read = /[a-z]/i.test(title) && body !== '' ? readBody(body) : null
+    if (read) return { title, body, ...read }
+  }
+  const read = readBody(clean)
+  return read ? { title: null, body: clean, ...read } : null
 }
 
-/** A workout named after its own shorthand, or null when the text is not one. */
+/** The intervals a line of shorthand describes, or null when it is not one. */
+export function parseShorthand(text: string): WorkoutInterval[] | null {
+  return readShorthand(text)?.intervals ?? null
+}
+
+/** A session's heading and the workout under it. Text with no heading, or that is not a workout, is all body. */
+export function splitTitle(text: string): { title: string | null; body: string } {
+  const read = readShorthand(text)
+  return read ? { title: read.title, body: read.body } : { title: null, body: text }
+}
+
+/** Shorthand under a heading. A heading that could not be read back is left off. */
+export function withTitle(title: string, shorthand: string): string {
+  const clean = title.replace(/\s+/g, ' ').replace(/:\s/g, ' ').trim()
+  return clean !== '' && /[a-z]/i.test(clean) ? `${clean}: ${shorthand}` : shorthand
+}
+
+// ── A short name for a long line ────────────────────────────────────────────
+// A plain line is its own best name: "3 x 20' / 5' UT1 r20-22". A line that
+// breaks its pieces into steps of rate, drills or a pyramid can run to
+// hundreds of characters, and nobody reads that as a title. Such a line is
+// named by its pieces and what is done within them: "5 x 15' UT2 with drills".
+// A piece here is rowing in one zone with no rest in it, however many segments
+// the line writes it as. The rests are left out, as they are from a heading
+// the plan guide writes ("3 x 12' AT pyramid").
+
+/** A plain line longer than this is named by its pieces too. */
+const LINE_MAX = 60
+/** A name by pieces longer than this gives way to the zones alone. */
+const NAME_MAX = 50
+
+interface NamedPiece {
+  /** The whole piece as shorthand writes a length. Null when it mixes time and distance. */
+  length: string | null
+  zone: string
+  /** Its target as the line writes it, or just its zone when the segments differ. */
+  target: string
+  /** What is done within it: "with drills", "steps", "rate steps", or nothing. */
+  how: string
+}
+
+const zoneOf = (iv: Target): string =>
+  iv.band ?? iv.zoneCap ?? (iv.cpPercent != null ? 'CP' : iv.effortPercent != null ? 'effort' : iv.lockedWbalPercent != null ? 'redline' : '')
+
+const distinct = (values: string[]) => [...new Set(values)]
+
+function namedPiece(segments: WorkoutInterval[]): NamedPiece {
+  const zone = zoneOf(segments[0])
+  const targets = distinct(segments.map(targetText))
+  let how = ''
+  if (segments.length > 1) {
+    // A note that is only a rate is not a drill.
+    const drill = (iv: WorkoutInterval) => (iv.notes ?? '').trim() !== '' && !parseRate(iv.notes)
+    const rates = distinct(segments.map((iv) => { const r = intervalRate(iv); return r ? `${r.min}-${r.max}` : '' }))
+    if (segments.some(drill)) how = 'with drills'
+    else if (targets.length > 1) how = 'steps'
+    else if (rates.length > 1) how = 'rate steps'
+  }
+  const seconds = segments.reduce((sum, iv) => sum + (iv.work.kind === 'duration' ? iv.work.seconds : 0), 0)
+  const meters = segments.reduce((sum, iv) => sum + (iv.work.kind === 'distance' ? iv.work.meters : 0), 0)
+  const length = meters === 0 ? lengthText({ kind: 'duration', seconds }) : seconds === 0 ? lengthText({ kind: 'distance', meters }) : null
+  return { length, zone, target: targets.length === 1 ? targets[0] : zone, how }
+}
+
+/**
+ * A short name for a workout whose line is long or breaks its pieces into
+ * segments. Null when the line as written is the better name.
+ */
+export function shortName(intervals: ReadonlyArray<WorkoutInterval>, written: string): string | null {
+  const pieces: NamedPiece[] = []
+  let run: WorkoutInterval[] = []
+  intervals.forEach((iv, i) => {
+    run.push(iv)
+    const next = intervals[i + 1]
+    if (!next || (iv.rest.kind === 'duration' && iv.rest.seconds > 0) || zoneOf(next) !== zoneOf(iv)) {
+      pieces.push(namedPiece(run))
+      run = []
+    }
+  })
+  if (written.length <= LINE_MAX && pieces.every((p) => p.how === '')) return null
+
+  // Written as shorthand writes pieces, so a run that repeats is counted.
+  let name = pieces.every((p) => p.length !== null)
+    ? fold(pieces.map((p) => ({ head: p.length ?? '', rest: '', tail: [p.target, p.how].map((t) => (t ? ` ${t}` : '')).join('') })))
+    : ''
+  if (name === '' || name.length > NAME_MAX) {
+    const zones = distinct(pieces.map((p) => p.zone || 'best effort'))
+    const hows = distinct(pieces.map((p) => p.how).filter(Boolean))
+    // With more than one zone, what is done within a piece would not say which.
+    name = zones.join(' + ') + (zones.length === 1 && hows.length === 1 ? ` ${hows[0]}` : '')
+    name = name.charAt(0).toUpperCase() + name.slice(1)
+  }
+  return name.length < written.length ? name : null
+}
+
+/**
+ * A workout named after its heading. With none, a plain line is its own name
+ * and a long one is named by its pieces (see shortName). Null when the text is
+ * not a workout.
+ */
 export function workoutFromShorthand(text: string, id = 'plan'): Workout | null {
-  const intervals = parseShorthand(text)
-  return intervals ? { id, name: text.replace(/\s+/g, ' ').trim(), intervals } : null
+  const read = readShorthand(text)
+  if (!read) return null
+  const written = text.replace(/\s+/g, ' ').trim()
+  const workout: Workout = { id, name: read.title ?? shortName(read.intervals, written) ?? written, intervals: read.intervals }
+  if (read.maxRedline !== undefined) workout.maxRedline = read.maxRedline
+  return workout
 }
 
-function lengthText(rep: { kind: 'distance'; meters: number } | { kind: 'duration'; seconds: number }): string {
+/** What a session is called where it is listed: its workout's name, or the text as written when it is not a workout. */
+export function sessionName(text: string): string {
+  return workoutFromShorthand(text)?.name ?? text
+}
+
+/** A work or rest length as shorthand writes it: 10', 1:30, 2k, 800m. */
+export function lengthText(rep: { kind: 'distance'; meters: number } | { kind: 'duration'; seconds: number }): string {
   if (rep.kind === 'distance') {
     return rep.meters >= 1000 && rep.meters % 500 === 0 ? `${rep.meters / 1000}k` : `${rep.meters}m`
   }
@@ -312,43 +501,75 @@ function lengthText(rep: { kind: 'distance'; meters: number } | { kind: 'duratio
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
-const sameRate = (a?: Rate, b?: Rate) => a?.min === b?.min && a?.max === b?.max
+// A percentage with at most one decimal, which is finer than a split can be rowed to.
+const share = (n: number) => String(Math.round(n * 10) / 10)
+
+function targetText(iv: Target): string {
+  if (iv.band) return iv.bandPercent !== undefined && iv.bandPercent !== 100 ? `${share(iv.bandPercent)}% ${iv.band}` : iv.band
+  if (iv.zoneCap) return iv.zoneCap
+  if (iv.cpPercent != null) return `${share(iv.cpPercent)}% CP`
+  if (iv.effortPercent != null) return `${share(iv.effortPercent)}% effort`
+  if (iv.lockedWbalPercent != null) return `redline ${share(100 - iv.lockedWbalPercent)}%`
+  return ''
+}
+
+// One interval as it is written: its length, the rest after it, and the rest of the line.
+interface Piece {
+  head: string
+  rest: string
+  tail: string
+}
+
+function pieceOf(iv: WorkoutInterval): Piece {
+  let tail = ''
+  const target = targetText(iv)
+  if (target) tail += ` ${target}`
+  if (iv.rate) tail += iv.rate.min === iv.rate.max ? ` r${iv.rate.min}` : ` r${iv.rate.min}-${iv.rate.max}`
+  // A note is closed by a square bracket, so one inside it is written round.
+  const note = (iv.notes ?? '').replace(/\s+/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')').trim()
+  if (note !== '') tail += ` [${note}]`
+  return { head: lengthText(iv.work), rest: iv.rest.kind === 'duration' ? lengthText(iv.rest) : '', tail }
+}
+
+const samePiece = (a: Piece, b: Piece) => a.head === b.head && a.rest === b.rest && a.tail === b.tail
+const writePiece = (p: Piece) => `${p.head}${p.rest ? ` / ${p.rest}` : ''}${p.tail}`
+
+// Pieces joined with +. A run that repeats is written once and counted:
+// "4 x 2k / 5' AT" for one piece, brackets for several.
+function fold(pieces: Piece[]): string {
+  const out: string[] = []
+  for (let i = 0; i < pieces.length; ) {
+    // The length of run and number of repeats that take in the most pieces from here.
+    let size = 1
+    let times = 1
+    for (let p = 1; i + 2 * p <= pieces.length; p++) {
+      let r = 1
+      while (i + (r + 1) * p <= pieces.length && pieces.slice(i, i + p).every((piece, k) => samePiece(piece, pieces[i + r * p + k]))) r++
+      if (r >= 2 && r * p > times * size) {
+        size = p
+        times = r
+      }
+    }
+    if (size === 1) out.push(`${times > 1 ? `${times} x ` : ''}${writePiece(pieces[i])}`)
+    else {
+      // The rest after the last piece of the run is the rest after the brackets.
+      const last = pieces[i + size - 1]
+      const inner = fold([...pieces.slice(i, i + size - 1), { ...last, rest: '' }])
+      out.push(`${times} x (${inner})${last.rest ? ` / ${last.rest}` : ''}`)
+    }
+    i += size * times
+  }
+  return out.join(' + ')
+}
 
 /**
- * A workout written as shorthand, in characters that are easy to type. Null
- * when the workout holds something shorthand cannot say: a typed split, a
- * Redline target, or a lowered Redline ceiling.
+ * A workout written as shorthand, in characters that are easy to type. Any
+ * workout can be written; null only when it has no intervals. A percentage is
+ * written to one decimal place.
  */
 export function formatShorthand(workout: Pick<Workout, 'intervals' | 'maxRedline'>): string | null {
-  if (typeof workout.maxRedline === 'number' && workout.maxRedline < 100) return null
-  const ivs = workout.intervals
-  if (ivs.length === 0) return null
-  const parts: string[] = []
-  for (const g of groupIntervals(ivs)) {
-    const members = ivs.slice(g.startIdx, g.startIdx + g.count)
-    const first = members[0]
-    for (const iv of members) {
-      if (iv.cpPercent != null || iv.effortPercent != null || iv.lockedWbalPercent != null) return null
-      // Pieces that differ only in their note are not one "N x" set.
-      if ((iv.notes ?? '').trim() !== (first.notes ?? '').trim()) return null
-      if (!sameRate(iv.rate, first.rate)) return null
-      // A group whose last rep has no rest (an older save) reads back with one.
-      if (iv.rest.kind !== first.rest.kind) return null
-    }
-    let text = g.count > 1 ? `${g.count} x ` : ''
-    text += lengthText(first.work)
-    if (first.rest.kind === 'duration') text += ` / ${lengthText(first.rest)}`
-    const zone = first.band ?? first.zoneCap
-    if (zone) text += ` ${zone}`
-    if (first.rate) {
-      text += first.rate.min === first.rate.max ? ` r${first.rate.min}` : ` r${first.rate.min}-${first.rate.max}`
-    }
-    const note = (first.notes ?? '').replace(/\s+/g, ' ').trim()
-    if (note !== '') {
-      if (/[[\]]/.test(note)) return null
-      text += ` [${note}]`
-    }
-    parts.push(text)
-  }
-  return parts.join(' + ')
+  if (workout.intervals.length === 0) return null
+  const text = fold(workout.intervals.map(pieceOf))
+  const max = workout.maxRedline
+  return typeof max === 'number' && max < 100 ? `${text} max redline ${Math.round(Math.max(0, max))}%` : text
 }

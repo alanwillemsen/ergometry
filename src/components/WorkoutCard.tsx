@@ -143,7 +143,7 @@ export const WorkoutCard = forwardRef<HTMLElement, WorkoutCardProps>(function Wo
             ⠿
           </button>
         )}
-        <h3>{workout.name}</h3>
+        <h3 title={workout.name}>{workout.name}</h3>
         {hasMenu && (
           <WorkoutCardMenu
             onShare={onShare}

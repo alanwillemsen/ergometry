@@ -22,6 +22,9 @@ const sheet: PlanSheetState = {
   createSheet: async () => null,
   saveRows: async () => null,
 }
+import { storeSwaps } from '../lib/planSwapsState'
+import { swapKey, swapOut } from '../model/planAdapt'
+import { parsePlanText, sessionLoad, type PlanSession } from '../model/plan'
 
 describe('TrainingPlanView', () => {
   const fit = fitProfile({ twoKSeconds: 420, tier: 'competitive' })
@@ -82,58 +85,97 @@ describe('TrainingPlanView', () => {
     expect(screen.queryByText(/You had a 6K test/)).not.toBeInTheDocument()
   })
 
-  it('lets the rower swap a hard session to come for an easy row and put it back', () => {
+  it('shows what the rower changed on their own plan, and puts it back', () => {
     const onChange = vi.fn()
-    const text = "2027-01-09\t4 x 2k / 5' AT r24\n2027-01-11\t4 x 2k / 5' AT r24\tWeights\n2027-01-12\t60' UT2 r18-20"
-    const { unmount } = view(text, undefined, onChange)
-    // Only today's hard session and later ones can be swapped; the easy row cannot.
-    const swap = screen.getAllByRole('button', { name: /Swap this session/ })
-    expect(swap).toHaveLength(1)
-    fireEvent.click(swap[0])
-    // The dialog explains when to use it and says where the session will go.
-    expect(screen.getByRole('dialog')).toHaveTextContent('it trades places with the easy row on Tuesday')
-    fireEvent.click(screen.getByRole('button', { name: 'Swap the two days' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    // It trades places with tomorrow's easy row.
-    expect(screen.getByText(/Your swap for/)).toHaveTextContent("Your swap for 4 x 2k / 5' AT r24, which has moved to Tuesday")
-    expect(screen.queryByRole('button', { name: /Swap this session/ })).not.toBeInTheDocument()
-    // The coach's plan itself is untouched, and the swap is still there on the next visit.
-    expect(onChange).not.toHaveBeenCalled()
-    unmount()
+    const at = "4 x 2k / 5' AT r24"
+    const steady = "60' UT2 r18-20"
+    const text = `2027-01-11\t${at}\tWeights\n2027-01-12\t${steady}\n2027-01-13\t3 x 10' / 4' AT r24-26`
+    // A hard session traded with tomorrow's easy row, and one rowed as a pyramid: both chosen from the open session.
+    const loadOf = (s: PlanSession) => (s.workout ? sessionLoad(s.workout, fit) : null)
+    const { plan } = parsePlanText(text, { today: now })
+    const pyramid = "3 x 10' AT pyramid: 3 x (2' UT1 r22 + 2' AT r26 + 2' TR r30 + 2' AT r26 + 2' UT1 r22) / 4'"
+    storeSwaps({
+      ...swapOut(plan, '2027-01-11', 0, loadOf),
+      [swapKey('2027-01-13', 0, "3 x 10' / 4' AT r24-26")]: { text: pyramid, same: true },
+    })
     view(text, undefined, onChange)
+    expect(screen.getByText(/Your swap for/)).toHaveTextContent(`Your swap for ${at}, which has moved to Tuesday`)
+    // The plan lists carry no links for changing a session: that is done from the session once open.
+    expect(screen.queryByRole('button', { name: /Swap this session|different way|ladder/ })).not.toBeInTheDocument()
     // Dropping it leaves both days easy; putting it back restores the coach's plan.
     fireEvent.click(screen.getByRole('button', { name: 'Drop it instead' }))
     expect(screen.getByText(/Your swap for/)).toHaveTextContent('It is dropped, not moved to a later day.')
     fireEvent.click(screen.getByRole('button', { name: 'Put it back' }))
     expect(screen.queryByText(/Your swap for/)).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: /Swap this session/ })).toHaveLength(1)
+    expect(onChange).not.toHaveBeenCalled()
   })
 
-  it('lets the rower row a steady session a different way and put it back', () => {
-    const onChange = vi.fn()
-    const text = "2027-01-09\t60' UT2 r18-20\n2027-01-11\t3 x 30' / 1' UT2 r18-20\tWeights\n2027-01-12\t4 x 2k / 5' AT r24\n2027-01-13\t30' UT2 r18-20 + 15' UT1 r20-22"
-    const { unmount } = view(text, undefined, onChange)
-    // Only an all-UT2 session from today on has the link.
-    const link = screen.getAllByRole('button', { name: 'Row this a different way' })
-    expect(link).toHaveLength(1)
-    fireEvent.click(link[0])
-    const dialog = screen.getByRole('dialog')
-    expect(dialog).toHaveTextContent('Rate steps')
-    expect(dialog).toHaveTextContent('Technical drills')
-    expect(dialog).toHaveTextContent('By distance')
-    expect(dialog).toHaveTextContent('1 min longer than planned')
-    fireEvent.click(screen.getByRole('button', { name: /Rate steps/ }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(screen.getByText(/Your choice in place of/)).toHaveTextContent("Your choice in place of 3 x 30' / 1' UT2 r18-20.")
-    expect(screen.getAllByText("3 x (3 x (5' r18 + 3' r20 + 2' r22)) / 1' UT2").length).toBeGreaterThan(0)
-    expect(screen.queryByRole('button', { name: 'Row this a different way' })).not.toBeInTheDocument()
-    // The coach's plan is untouched and the choice is still there on the next visit.
-    expect(onChange).not.toHaveBeenCalled()
-    unmount()
-    view(text, undefined, onChange)
-    fireEvent.click(screen.getByRole('button', { name: 'Put it back' }))
-    expect(screen.queryByText(/Your choice in place of/)).not.toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: 'Row this a different way' })).toHaveLength(1)
+  it('shows a session by its heading and opens it with its place on the plan', () => {
+    const onOpen = vi.fn()
+    render(
+      <TrainingPlanView
+        fit={fit}
+        planText={"2027-01-11\tThreshold castle: 3 x (2 x (2' 96% AT r24 + 2' 104% AT r28) + 2' 96% AT r24) / 4'\tWeights"}
+        onPlanTextChange={() => {}}
+        sheet={sheet}
+        targets={PHASE_TARGETS}
+        onOpenSession={onOpen}
+        now={now}
+      />,
+    )
+    // The Today card has the long line under the heading.
+    expect(screen.getAllByText("3 x (2 x (2' 96% AT r24 + 2' 104% AT r28) + 2' 96% AT r24) / 4'").length).toBeGreaterThan(0)
+    fireEvent.click(screen.getAllByRole('button', { name: /Threshold castle/ })[0])
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ workout: expect.objectContaining({ name: 'Threshold castle' }) }), { date: '2027-01-11', index: 0 })
+  })
+
+  it('opens the calendar on the day it is given, such as the session last looked at', () => {
+    render(
+      <TrainingPlanView
+        fit={fit}
+        planText={"2027-01-11\t60' UT2 r18-20\n2027-02-17\t4 x 2k / 5' AT r24\tWeights"}
+        onPlanTextChange={() => {}}
+        sheet={sheet}
+        targets={PHASE_TARGETS}
+        onOpenSession={() => {}}
+        initialDate="2027-02-17"
+        now={now}
+      />,
+    )
+    // The month shown is February, with that day's sessions listed under it.
+    expect(screen.getByRole('button', { name: /^Wednesday.*17.*4 x 2k/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getAllByText('Weights').length).toBeGreaterThan(0)
+  })
+
+  it('lists a day of the month on one click and opens its erg session on a double click', () => {
+    const onOpen = vi.fn()
+    render(
+      <TrainingPlanView
+        fit={fit}
+        planText={"2027-01-11\t60' UT2 r18-20\n2027-02-17\t4 x 2k / 5' AT r24\tWeights\n2027-02-18\t60' UT2 r18-20\t8 x 250m / 1' AN"}
+        onPlanTextChange={() => {}}
+        sheet={sheet}
+        targets={PHASE_TARGETS}
+        onOpenSession={onOpen}
+        initialDate="2027-02-10"
+        now={now}
+      />,
+    )
+    const day = screen.getByRole('button', { name: /^Wednesday.*17.*4 x 2k/ })
+    fireEvent.click(day)
+    expect(day).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getAllByText('Weights').length).toBeGreaterThan(0)
+    expect(onOpen).not.toHaveBeenCalled()
+    // The second click of a double click opens the one erg session, whatever else is on the day.
+    fireEvent.click(day)
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ text: "4 x 2k / 5' AT r24" }), { date: '2027-02-17', index: 0 })
+    // With two erg sessions there is no telling which is meant: the day is listed and that is all.
+    onOpen.mockClear()
+    const two = screen.getByRole('button', { name: /^Thursday.*18/ })
+    fireEvent.click(two)
+    fireEvent.click(two)
+    expect(two).toHaveAttribute('aria-pressed', 'true')
+    expect(onOpen).not.toHaveBeenCalled()
   })
 
   it('checks an import before it is used and reads rows typed with spaces', () => {

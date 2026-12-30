@@ -33,6 +33,9 @@ export interface WorkoutInterval {
   // When set, pin this interval's work-power to the band's target (derived
   // from the fitted profile). Band overrides lockedWbalPercent.
   band?: Band
+  // With a band: the piece is rowed at this percent of the band's target
+  // power (95 → a little under, 105 → a little over). Unset means 100.
+  bandPercent?: number
   // Best effort, capped at this zone's target power (see ZoneCap). Ignored
   // when a band or a pinned pace is set.
   zoneCap?: ZoneCap

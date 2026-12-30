@@ -22,11 +22,20 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Ergometry</title>
     <script>
-      // Apply the saved light/dark choice before first paint (see src/lib/theme.ts).
+      // Apply the appearance before first paint (see src/lib/theme.ts). A new
+      // browser starts Light. One that already holds the app's saved state
+      // (the key in src/lib/storage.ts) had been following the device, and
+      // keeps doing so.
       try {
         var t = localStorage.getItem('ergometry-theme')
-        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t)
-      } catch (e) {}
+        if (t !== 'light' && t !== 'dark' && t !== 'system') {
+          t = localStorage.getItem('key-workouts-state-v5') === null ? 'light' : 'system'
+          localStorage.setItem('ergometry-theme', t)
+        }
+        if (t !== 'system') document.documentElement.setAttribute('data-theme', t)
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'light')
+      }
     </script>
   </head>
   <body>

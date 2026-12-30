@@ -7,6 +7,7 @@ import {
   type FittedProfile,
 } from '../model/pacing'
 import { formatDuration, formatSplit } from '../lib/time'
+import { Term } from './Term'
 
 // Work time the workout spends in each training zone, as horizontal bars.
 // Zones are set by power (see trainingZoneFloors); each row shows the split
@@ -39,11 +40,13 @@ export function RedlineChart({
   const ends = prediction.perIntervalRedlinePercent
   const worst = ends.reduce((best, v, i) => (v > ends[best] ? i : best), 0)
   const reserveText =
-    peak < 0.5
-      ? 'No reserve used: every piece is at or below LT2.'
-      : peak > 100.5
-        ? 'Past exhaustion.'
-        : `Closest to exhaustion after interval ${worst + 1}: ${peak.toFixed(0)}% of W′ used.`
+    peak < 0.5 ? (
+      <>No reserve used: every piece is at or below <Term term="LT2" />.</>
+    ) : peak > 100.5 ? (
+      'Past exhaustion.'
+    ) : (
+      <>Closest to exhaustion after interval {worst + 1}: {peak.toFixed(0)}% of <Term term="W′" /> used.</>
+    )
   const impossible = peak > 100.5
 
   return (
@@ -57,7 +60,7 @@ export function RedlineChart({
           return (
             <div className="redline-row is-zones" role="row" key={z}>
               <span className="redline-row-label" role="rowheader">
-                {z} <span className="redline-row-range">{ranges[z]}</span>
+                <Term term={z} /> <span className="redline-row-range">{ranges[z]}</span>
               </span>
               <span className="redline-row-track" role="presentation">
                 {total >= 0.5 && (

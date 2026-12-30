@@ -1,18 +1,36 @@
 // Research-paper-style explainer for the math and physiology behind the
-// prediction model. Linked from the "How it works" disclosure on the home
-// screen.
+// prediction model. Read inside the help dialog, reached from the help and
+// from the stroke sliders.
 
 interface NerdGuideProps {
-  onClose: () => void
+  /** Goes back to the help, from the foot of the write-up. */
+  onBack?: () => void
 }
 
-export function NerdGuide({ onClose }: NerdGuideProps) {
+// The sections, for the list of contents. Each id is on that section's heading.
+const SECTIONS: [id: string, title: string][] = [
+  ['nerd-1', '1. The Concept2 power–pace law'],
+  ['nerd-2', '2. The critical-power hyperbola'],
+  ['nerd-3', '3. The Morton 3-parameter sprint ceiling'],
+  ['nerd-4', '4. Tier calibration'],
+  ['nerd-5', '5. W′ balance during a workout'],
+  ['nerd-6', '6. Training bands and the anaerobic continuum'],
+  ['nerd-7', '7. The interval solver'],
+  ['nerd-8', '8. Stroke mechanics: split, rate, length, force and drag'],
+  ['nerd-9', '9. Limitations'],
+  ['nerd-refs', 'References'],
+]
+
+// Scrolls to a section without touching the address: the app reads the hash
+// for shared workouts and plans, so a contents link must not change it.
+function goTo(id: string) {
+  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+export function NerdGuide({ onBack }: NerdGuideProps) {
   return (
     <article className="nerd-guide">
       <header className="nerd-header">
-        <button className="nerd-back" type="button" onClick={onClose}>
-          ← Back
-        </button>
         <h1>A Critical-Power Model for Rowing-Erg Workouts</h1>
         <p className="nerd-byline">
           A walk through the math and physiology behind Ergometry’s predictions.
@@ -34,8 +52,19 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
         </p>
       </section>
 
+      <nav className="nerd-toc" aria-label="Contents">
+        <h2>Contents</h2>
+        <ol>
+          {SECTIONS.map(([id, title]) => (
+            <li key={id}>
+              <button type="button" className="link-button" onClick={() => goTo(id)}>{title}</button>
+            </li>
+          ))}
+        </ol>
+      </nav>
+
       <section>
-        <h2>1. The Concept2 power–pace law</h2>
+        <h2 id="nerd-1">1. The Concept2 power–pace law</h2>
         <p>
           The PM5 displays a 500m split <em>s</em> (s/500m) computed from
           flywheel power <em>P</em> (W) by the published relation
@@ -53,7 +82,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>2. The critical-power hyperbola</h2>
+        <h2 id="nerd-2">2. The critical-power hyperbola</h2>
         <p>
           The 2-parameter <em>critical power</em> model of Monod &amp;
           Scherrer (1965), popularised in rowing by Skiba, posits that
@@ -89,7 +118,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>3. The Morton 3-parameter sprint ceiling</h2>
+        <h2 id="nerd-3">3. The Morton 3-parameter sprint ceiling</h2>
         <p>
           The pure CP hyperbola diverges at <em>t→0</em>: at one second it
           predicts an impossible 350 kW for a strong rower. Morton (1996)
@@ -120,7 +149,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>4. Tier calibration</h2>
+        <h2 id="nerd-4">4. Tier calibration</h2>
         <p>
           Two scalars per tier — <em>r = CP/P<sub>2K</sub></em> (long-end
           aerobic fraction) and <em>r<sub>p</sub> = P<sub>peak</sub>/P<sub>2K</sub></em>
@@ -169,7 +198,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>5. W′ balance during a workout</h2>
+        <h2 id="nerd-5">5. W′ balance during a workout</h2>
         <p>
           The instantaneous anaerobic reserve W′<sub>bal</sub>(t)
           drains linearly when <em>P&nbsp;&gt;&nbsp;CP</em> and refills
@@ -254,7 +283,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>6. Training bands and the anaerobic continuum</h2>
+        <h2 id="nerd-6">6. Training bands and the anaerobic continuum</h2>
         <p>
           Three <em>bands</em> are pinned directly from CP by default,
           after the conventional rowing zones. The fractions are a
@@ -295,7 +324,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>7. The interval solver</h2>
+        <h2 id="nerd-7">7. The interval solver</h2>
         <p>
           For a workout with <em>N</em> intervals, we partition into
           sub-problems at lock boundaries: each maximal contiguous run
@@ -334,10 +363,10 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>8. Stroke mechanics: split, rate, length, force and drag</h2>
+        <h2 id="nerd-8">8. Stroke mechanics: split, rate, length, force and drag</h2>
         <p>
           The pacing model above works in watts and takes no account of how
-          the watts are made. The sliders under “How it works” are a separate
+          the watts are made. The stroke sliders, opened from Help, are a separate
           teaching model of one stroke. Nothing in it feeds a target split.
         </p>
         <p>
@@ -416,7 +445,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section>
-        <h2>9. Limitations</h2>
+        <h2 id="nerd-9">9. Limitations</h2>
         <ul>
           <li>
             <strong>Constant power per interval.</strong> The solver assumes
@@ -444,7 +473,7 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
       </section>
 
       <section className="nerd-refs">
-        <h2>References</h2>
+        <h2 id="nerd-refs">References</h2>
         <ol>
           <li>
             Monod H, Scherrer J. <em>The work capacity of a synergic muscular
@@ -494,11 +523,13 @@ export function NerdGuide({ onClose }: NerdGuideProps) {
         </ol>
       </section>
 
-      <footer className="nerd-footer">
-        <button className="nerd-back" type="button" onClick={onClose}>
-          ← Back
-        </button>
-      </footer>
+      {onBack && (
+        <footer className="nerd-footer">
+          <button className="nerd-back" type="button" onClick={onBack}>
+            ← Back to Help
+          </button>
+        </footer>
+      )}
     </article>
   )
 }

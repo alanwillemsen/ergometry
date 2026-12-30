@@ -1,17 +1,20 @@
 // Light or dark appearance. Kept per browser under its own key, so a phone
 // and a laptop can differ and a shared profile link never carries it.
-// index.html applies the saved choice before first paint; keep the key and
-// the attribute in step with the script there.
+// A browser with no choice saved is Light. index.html applies the choice
+// before first paint, and saves one for a browser that has none; keep the
+// key, the default and the attribute in step with the script there.
 export type Theme = 'system' | 'light' | 'dark'
+
+export const DEFAULT_THEME: Theme = 'light'
 
 const KEY = 'ergometry-theme'
 
 export function loadTheme(): Theme {
   try {
     const raw = localStorage.getItem(KEY)
-    return raw === 'light' || raw === 'dark' ? raw : 'system'
+    return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : DEFAULT_THEME
   } catch {
-    return 'system'
+    return DEFAULT_THEME
   }
 }
 
@@ -25,8 +28,8 @@ export function applyTheme(theme: Theme): void {
 export function saveTheme(theme: Theme): void {
   applyTheme(theme)
   try {
-    if (theme === 'system') localStorage.removeItem(KEY)
-    else localStorage.setItem(KEY, theme)
+    // Matching the device is saved like the others: no saved choice means Light.
+    localStorage.setItem(KEY, theme)
   } catch {
     // storage disabled: the choice still holds until the page is closed
   }

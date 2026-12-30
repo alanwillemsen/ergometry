@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatTime, formatSplit, parseTime } from './time'
+import { formatTime, formatSplit, parseTime, sessionLength } from './time'
 
 describe('parseTime', () => {
   it('parses m:ss', () => {
@@ -46,5 +46,15 @@ describe('seconds that round up to a whole minute', () => {
     expect(formatSplit(119.94)).toBe('1:59.9')
     expect(formatTime(419.96)).toBe('7:00.0')
     expect(formatTime(3599.96)).toBe('1:00:00.0')
+  })
+})
+
+describe('sessionLength', () => {
+  it('gives the rowing and the time with rests, in minutes', () => {
+    expect(sessionLength(75 * 60, 4 * 60)).toBe('75 min work · 79 min with rests')
+    expect(sessionLength(75 * 60, 4 * 60, true)).toBe('75 min · 79 with rests')
+    expect(sessionLength(90 * 60, 0)).toBe('90 min')
+    // Rests too short to add a minute are not worth a second figure.
+    expect(sessionLength(60 * 60, 20)).toBe('60 min')
   })
 })

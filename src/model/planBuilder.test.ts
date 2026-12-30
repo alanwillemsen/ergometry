@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ATR_DEFAULT_SESSION_MINUTES,
   ATR_MAX_WEEKS,
+  ergDays,
   atrBlocks,
   atrCycle,
   atrCycles,
@@ -17,6 +19,10 @@ import {
   qualityCount,
   isPlainSteady,
   STEADY_DRILLS,
+  STEADY_VARIATIONS,
+  STEPPED_SHAPES,
+  ratesForRaceRate,
+  steppedSession,
   varySteady,
   type AtrOptions,
 } from './planBuilder'
@@ -25,7 +31,8 @@ import { parseShorthand, workoutFromShorthand } from './shorthand'
 import { fitProfile, TRAINING_ZONES } from './pacing'
 import { PHASE_TARGETS } from './review'
 
-const base: AtrOptions = { endDate: '2027-03-06', weeks: 10, sessionsPerWeek: 6, restDay: 6, finalDay: '2k test' }
+// The longest session is set to the 90 minutes the guide's own rows run to, so these plans are as it writes them.
+const base: AtrOptions = { endDate: '2027-03-06', weeks: 10, sessionsPerWeek: 6, restDay: 6, finalDay: '2k test', maxSessionMinutes: 90 }
 
 describe('ATR block lengths', () => {
   it('splits one cycle into accumulation, transmutation and realization', () => {
@@ -97,7 +104,7 @@ describe('generateAtrPlan', () => {
     const [w1, w2] = plan.weeks
     expect(w1.days.map((d) => d.length)).toEqual([1, 1, 1, 1, 1, 1, 0])
     expect(w1.days[1][0]).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30")
-    expect(w1.days[4][0]).toBe("3 x 10' / 4' AT r24-26 + 4 x 250m / 2' AN r34-36")
+    expect(w1.days[4][0]).toBe("3 x 10' / 4' AT r24-26 + 4 x 250m / 1' AN r34-36")
     expect(w1.days[0][0]).toBe("3 x 20' / 1' UT2 r18-20")
     // Written as 3 x 25', then broken up under the default limit of 20 minutes.
     expect(w2.days[0][0]).toBe("5 x 15' / 1' UT2 r18-20")
@@ -232,16 +239,6 @@ describe('rows', () => {
   })
 })
 
-describe('Rowing Canada stages', () => {
-  it('preset a number of sessions inside the stage range and the guide limits', async () => {
-    const { RCA_STAGES, ATR_MIN_SESSIONS, ATR_MAX_SESSIONS } = await import('./planBuilder')
-    for (const s of RCA_STAGES) {
-      expect(s.preset, s.name).toBeGreaterThanOrEqual(Math.max(s.sessions[0], ATR_MIN_SESSIONS))
-      expect(s.preset, s.name).toBeLessThanOrEqual(Math.min(s.sessions[1], ATR_MAX_SESSIONS))
-    }
-  })
-})
-
 describe('1K final day', () => {
   it('ends on a 1K and sharpens the last realization block for it', () => {
     const plan = generateAtrPlan({ ...base, finalDay: '1k test' })
@@ -283,7 +280,7 @@ describe('fitting weeks to the block targets', () => {
     return (hard / texts.reduce((sum, t) => sum + minutes(t), 0)) * 100
   }
   const targetHard = (block: keyof typeof PHASE_TARGETS) => PHASE_TARGETS[block].AT + PHASE_TARGETS[block].TR + PHASE_TARGETS[block].AN
-  const fitted = (sessionsPerWeek: number, maxSessionMinutes?: number) =>
+  const fitted = (sessionsPerWeek: number, maxSessionMinutes = 90) =>
     generateAtrPlan({ ...base, sessionsPerWeek, maxSessionMinutes }, { targets: PHASE_TARGETS, zonesOf })
 
   it('brings the hard share of a week that was too hard to within three points of the target', () => {
@@ -301,12 +298,12 @@ describe('fitting weeks to the block targets', () => {
   it('adds easy rowing to the easy rows and ahead of the main set, and never shortens a week', () => {
     const before = generateAtrPlan({ ...base, sessionsPerWeek: 3 })
     const after = fitted(3)
-    // Three sessions in transmutation: one easy row and two harder days.
-    expect(before.weeks[5].days.flat()).toEqual(["2 x 20' / 5' UT1 r20-22", "4 x 2k / 5' AT r24-26", "5 x 5' / 5' TR r28-30"])
+    // Three sessions in transmutation: two harder days with the easy row between them.
+    expect(before.weeks[5].days.flat()).toEqual(["4 x 2k / 5' AT r24-26", "2 x 20' / 5' UT1 r20-22", "5 x 5' / 5' TR r28-30"])
     // TR comes down to its share, and the AN the week lacked is added.
     expect(after.weeks[5].days.flat()).toEqual([
-      "2 x 20' / 5' UT1 r20-22",
       "20' / 1' UT2 r18-20 + 4 x 2k / 5' AT r24-26 + 20' / 1' UT2 r18-20 + 15' UT2 r18-20",
+      "2 x 20' / 5' UT1 r20-22",
       "20' / 1' UT2 r18-20 + 3 x 5' / 5' TR r28-30 + 4 x 500m / 3' AN r32-34 + 3 x 15' / 1' UT2 r18-20",
     ])
     // The test week is left as written.
@@ -320,19 +317,33 @@ describe('fitting weeks to the block targets', () => {
     }
   })
 
-  it('keeps every session within the longest allowed, taking reps off when there is no room', () => {
-    for (const cap of [60, 90]) {
+  it('keeps every session within the longest allowed, cutting its own rows and taking reps off when there is no room', () => {
+    for (const cap of [45, 60, 90]) {
       for (const n of [3, 4, 6, 9]) {
-        const before = generateAtrPlan({ ...base, sessionsPerWeek: n })
         fitted(n, cap).weeks.forEach((week, w) => {
-          const longestBefore = Math.max(...before.weeks[w].days.flat().map((t) => (zonesOf(t) ? minutes(t) : 0)))
           for (const text of week.days.flat()) {
             if (!zonesOf(text)) continue
-            expect(minutes(text), `${n}/wk cap ${cap} week ${w + 1}: ${text}`).toBeLessThanOrEqual(Math.max(cap, longestBefore) + 0.5)
+            expect(minutes(text), `${n}/wk cap ${cap} week ${w + 1}: ${text}`).toBeLessThanOrEqual(cap + 0.5)
           }
         })
       }
     }
+    // Left out, the longest session is an hour, with or without a profile to pace it.
+    expect(ATR_DEFAULT_SESSION_MINUTES).toBe(60)
+    const usual: AtrOptions = { ...base, maxSessionMinutes: undefined }
+    const paced = generateAtrPlan(usual, { targets: PHASE_TARGETS, zonesOf })
+    for (const text of paced.weeks.flatMap((w) => w.days.flat())) if (zonesOf(text)) expect(minutes(text), text).toBeLessThanOrEqual(60.5)
+    const timed = (text: string) => (parseShorthand(text) ?? []).every((iv) => iv.work.kind === 'duration')
+    for (const text of generateAtrPlan(usual).weeks.flatMap((w) => w.days.flat())) if (timed(text) && zonesOf(text)) expect(minutes(text), text).toBeLessThanOrEqual(60.5)
+    // Easy rowing gives way before the hard reps do: a UT1 rep comes off, and the 90-minute rows are an hour.
+    expect(generateAtrPlan(usual).weeks[3].days.flat()).toEqual([
+      "3 x 20' / 1' UT2 r18-20",
+      "2 x 25' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30",
+      "3 x 20' / 1' UT2 r18-20",
+      "3 x 20' / 1' UT2 r18-20",
+      "3 x 15' / 5' AT r24-26 + 4 x 250m / 1' AN r34-36",
+      "3 x 20' / 1' UT2 r18-20",
+    ])
   })
 
   it('brings each of AT, TR and AN to within four points of its target, from four sessions a week up', () => {
@@ -388,6 +399,26 @@ describe('fitting weeks to the block targets', () => {
         }
         const whole = generateAtrPlan({ ...base, sessionsPerWeek: n, maxPieceMinutes: 120 }, { targets: PHASE_TARGETS, zonesOf })
         expect(work(plan)).toBeCloseTo(work(whole), 5)
+      }
+    }
+  })
+
+  it("leaves a day's second session at its 40 minutes, and still keeps the hard share to its target", () => {
+    for (const sessionDays of [[2, 1, 0, 2, 1, 1, 0], [2, 1, 2, 1, 2, 1, 0], [2, 2, 2, 2, 2, 2, 0]]) {
+      for (const maxSessionMinutes of [60, 90]) {
+        const plan = generateAtrPlan(
+          { ...base, sessionsPerWeek: undefined, restDay: undefined, sessionDays, maxSessionMinutes },
+          { targets: PHASE_TARGETS, zonesOf },
+        )
+        plan.weeks.slice(0, 9).forEach((week, w) => {
+          const where = `${sessionDays} at ${maxSessionMinutes}' week ${w + 1}`
+          week.days.forEach((day, d) => {
+            expect(day, where).toHaveLength(sessionDays[d])
+            if (sessionDays[d] > 1) expect(day[1], where).toBe("40' UT2 r18-20")
+          })
+          // The easy minutes the seconds cannot take go to the first sessions, or the hard reps give way.
+          expect(hardShare(week) - targetHard(week.block!), `${where}: ${hardShare(week).toFixed(1)}% hard`).toBeLessThan(3)
+        })
       }
     }
   })
@@ -517,6 +548,33 @@ describe('variety in steady rowing', () => {
     }
   })
 
+  it('writes one AT or TR session a week as a ladder, pyramid or castle when asked, the shapes in turn', () => {
+    const plain = generateAtrPlan({ ...base, steadyVariety: [] }, { targets: PHASE_TARGETS, zonesOf })
+    expect(generateAtrPlan({ ...base, steadyVariety: [], hardVariety: [] }, { targets: PHASE_TARGETS, zonesOf })).toEqual(plain)
+    const plan = generateAtrPlan({ ...base, steadyVariety: [], hardVariety: ['ladder', 'pyramid', 'castle'] }, { targets: PHASE_TARGETS, zonesOf })
+    const shapes: string[] = []
+    plan.weeks.forEach((week, w) => {
+      const changed: string[] = []
+      week.days.forEach((day, d) =>
+        day.forEach((text, i) => {
+          expect(parseShorthand(text), text).not.toBeNull()
+          expect(parseShorthand(text)!.length, text).toBeLessThanOrEqual(50)
+          if (text !== plain.weeks[w].days[d][i]) changed.push(text)
+        }),
+      )
+      // Only the accumulation and transmutation weeks, and one session in each.
+      const steppedBlock = week.block === 'accumulation' || week.block === 'transmutation'
+      expect(changed.length, `week ${w + 1}`).toBe(steppedBlock ? 1 : 0)
+      if (changed[0]) shapes.push(/ (ladder|pyramid|castle)[ :]/.exec(changed[0])![1])
+    })
+    expect(shapes.slice(0, 4)).toEqual(['ladder', 'pyramid', 'castle', 'ladder'])
+    // A castle leaves the week's time in each zone as it was fitted.
+    const w = shapes.indexOf('castle')
+    const zonesOfWeek = (week: (typeof plan.weeks)[number]) =>
+      TRAINING_ZONES.map((z) => week.days.flat().reduce((sum, text) => sum + zonesOf(text)![z], 0))
+    expect(zonesOfWeek(plan.weeks[w])).toEqual(zonesOfWeek(plain.weeks[w]))
+  })
+
   it('changes nothing in a plan unless asked', () => {
     expect(generateAtrPlan({ ...base, steadyVariety: [] })).toEqual(generateAtrPlan(base))
     // Without a profile there is no pace to set a distance by.
@@ -554,5 +612,182 @@ describe('variety in steady rowing', () => {
     for (const drill of STEADY_DRILLS) expect(all).toContain(`[${drill}]`)
     // The plan is still rows that read back the same.
     expect(builderFromPlan(parsePlanText(builderToText(plan)).plan)).toEqual(plan)
+  })
+})
+
+describe('days off', () => {
+  const D = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+  const named = (days: number[]) => days.map((d) => D[d]).join(' ')
+  const ergOn = (week: { days: string[][] }) => named(week.days.flatMap((day, d) => (day.length > 0 ? [d] : [])))
+  const hardOn = (week: { days: string[][] }) =>
+    named(week.days.flatMap((day, d) => (day.some((t) => /\b(AT|TR|AN)\b/.test(t)) ? [d] : [])))
+  const plan = (sessionsPerWeek: number, daysOff: number[]) => generateAtrPlan({ ...base, restDay: undefined, sessionsPerWeek, daysOff })
+
+  it('trains on every day that is not off, or leaves free the days that spread the days off furthest apart', () => {
+    expect(named(ergDays(6, [6]))).toBe('Mon Tue Wed Thu Fri Sat')
+    // Fewer sessions than days: Thursday is as far from Sunday as a day can be.
+    expect(named(ergDays(5, [6]))).toBe('Mon Tue Wed Fri Sat')
+    expect(named(ergDays(4, [6]))).toBe('Mon Tue Thu Sat')
+    expect(named(ergDays(3, [6]))).toBe('Mon Wed Fri')
+    // The coach's own days off are kept, and nothing more is left free than has to be.
+    expect(named(ergDays(5, [2, 6]))).toBe('Mon Tue Thu Fri Sat')
+    expect(named(ergDays(5, [5, 6]))).toBe('Mon Tue Wed Thu Fri')
+    expect(named(ergDays(8, [5, 6]))).toBe('Mon Tue Wed Thu Fri')
+    // With no day marked off, six sessions leave Sunday free and seven leave none.
+    expect(named(ergDays(6, []))).toBe('Mon Tue Wed Thu Fri Sat')
+    expect(named(ergDays(7, []))).toBe('Mon Tue Wed Thu Fri Sat Sun')
+  })
+
+  it('keeps to the same days in every block, with the harder sessions apart', () => {
+    for (const [sessions, off] of [[3, [6]], [4, [6]], [5, [6]], [5, [2, 6]], [5, [5, 6]], [6, [3]], [7, []]] as [number, number[]][]) {
+      const days = named(ergDays(sessions, off))
+      const made = plan(sessions, off)
+      // Not the test week or the week before it, which are laid out back from the test.
+      made.weeks.slice(0, 8).forEach((week, w) => {
+        expect(ergOn(week), `${sessions} sessions, off ${named(off)}, week ${w + 1}`).toBe(days)
+        // No two harder sessions on days next to each other, round the week.
+        const hard = week.days.map((day) => day.some((t) => /\b(AT|TR|AN)\b/.test(t)))
+        hard.forEach((isHard, d) => expect(isHard && hard[(d + 1) % 7], `week ${w + 1} day ${D[d]}`).toBe(false))
+      })
+    }
+    // Six days with Sunday off are laid out as the guide always has.
+    expect(hardOn(plan(6, [6]).weeks[0])).toBe('Tue Fri')
+    expect(hardOn(plan(6, [6]).weeks[5])).toBe('Tue Thu Sat')
+    expect(plan(6, [6])).toEqual(generateAtrPlan({ ...base, restDay: 6 }))
+    // Five sessions: the days off the coach marks are the days off.
+    expect(hardOn(plan(5, [2, 6]).weeks[0])).toBe('Tue Fri')
+    expect(hardOn(plan(5, [2, 6]).weeks[5])).toBe('Tue Thu Sat')
+  })
+
+  it('gives a day a second, short row when there are more sessions than days, and never a third', () => {
+    const count = (week: { days: string[][] }) => week.days.flat().length
+    for (const [sessions, off] of [[7, [6]], [8, [5, 6]], [10, [6]], [10, [5, 6]]] as [number, number[]][]) {
+      plan(sessions, off).weeks.slice(0, 8).forEach((week, w) => {
+        expect(count(week), `${sessions} sessions week ${w + 1}`).toBe(sessions)
+        for (const day of week.days) expect(day.length).toBeLessThanOrEqual(2)
+      })
+    }
+    // The second row is on an easy day while there is one.
+    const eight = plan(8, [5, 6]).weeks[0]
+    eight.days.forEach((day) => {
+      if (day.length === 2) expect(day.some((t) => /\b(AT|TR|AN)\b/.test(t))).toBe(false)
+    })
+  })
+
+  it('puts nothing on a day off in a test week, and a cycle\'s own test on the last training day when Saturday is off', () => {
+    const made = generateAtrPlan({ ...base, restDay: undefined, daysOff: [5, 6], weeks: 20, endDate: '2027-03-05', finalDay: '2k test' })
+    for (const week of made.weeks) {
+      expect(week.days[5], 'Saturday').toEqual([])
+      expect(week.days[6], 'Sunday').toEqual([])
+    }
+    const tests = made.weeks.flatMap((week) => week.days.flatMap((day, d) => (day.some((t) => /test$/i.test(t)) ? [D[d]] : [])))
+    expect(tests).toEqual(['Fri', 'Fri'])
+  })
+})
+
+describe('erg session days', () => {
+  const D = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+  const isHard = (text: string) => /\b(AT|TR|AN)\b/.test(text)
+  const plan = (sessionDays: number[], more: Partial<AtrOptions> = {}) =>
+    generateAtrPlan({ ...base, sessionsPerWeek: undefined, restDay: undefined, sessionDays, ...more })
+
+  it('puts the sessions on the days picked, every week, and nowhere else', () => {
+    for (const sessionDays of [[1, 0, 1, 0, 1, 0, 0], [1, 1, 0, 1, 1, 1, 0], [0, 1, 1, 1, 0, 1, 1], [1, 1, 1, 1, 1, 1, 1], [2, 1, 0, 2, 1, 1, 0], [2, 2, 2, 2, 2, 2, 2], [2, 0, 0, 2, 0, 0, 0]]) {
+      // Not the test week or the week before it, which are laid out back from the test.
+      plan(sessionDays).weeks.slice(0, 8).forEach((week, w) => {
+        expect(week.days.map((day) => day.length), `${sessionDays} week ${w + 1}`).toEqual(sessionDays)
+        // No two harder sessions on days next to each other, where there are days enough to part them.
+        const hard = week.days.map((day) => day.some(isHard))
+        if (sessionDays.filter((n) => n > 0).length >= 4) hard.forEach((h, d) => expect(h && hard[(d + 1) % 7], `${sessionDays} week ${w + 1} ${D[d]}`).toBe(false))
+        // An easy day is kept.
+        expect(week.days.some((day) => day.length > 0 && !day.some(isHard)), `${sessionDays} week ${w + 1}`).toBe(true)
+      })
+      // Nothing is ever put on a day that was not picked, bar the test on its own date.
+      for (const week of plan(sessionDays).weeks) {
+        week.days.forEach((day, d) => {
+          if (sessionDays[d] === 0) expect(day.filter((t) => !/test$/i.test(t)), `${sessionDays} ${D[d]}`).toEqual([])
+        })
+      }
+    }
+  })
+
+  it('gives a day with two sessions a short steady row as its second', () => {
+    const week = plan([2, 1, 0, 2, 1, 1, 0]).weeks[0]
+    expect(week.days[0][1]).toBe("40' UT2 r18-20")
+    expect(week.days[3][1]).toBe("40' UT2 r18-20")
+    expect(week.days.flat()).toHaveLength(7)
+    // Seven sessions are counted as seven: two harder ones in accumulation, three after it.
+    expect(week.days.filter((day) => day.some(isHard))).toHaveLength(2)
+    expect(plan([2, 1, 0, 2, 1, 1, 0]).weeks[5].days.filter((day) => day.some(isHard))).toHaveLength(3)
+  })
+
+  it('is the plan the guide has always written for six days with Sunday off', () => {
+    expect(plan([1, 1, 1, 1, 1, 1, 0])).toEqual(generateAtrPlan(base))
+  })
+
+  it('moves a test week\'s sharpening to the nearest earlier day that is picked', () => {
+    // Monday, Wednesday and Friday, with the test on a Saturday.
+    const week = plan([1, 0, 1, 0, 1, 0, 0]).weeks[9].days
+    expect(week[5]).toEqual(['2k test'])
+    expect(week[4]).toEqual(["20' UT2 r18-20"])
+    // The sharpening that belongs on the Thursday, two days before the test, is on the Wednesday.
+    expect(week[2]).toEqual(["12' / 3' AT r26-28 + 4 x 250m / 2' AN r36-38"])
+    expect(week[1]).toEqual([])
+    expect(week[3]).toEqual([])
+    expect(week[6]).toEqual([])
+  })
+})
+
+describe('rates set from the 2K race rate', () => {
+  it('moves AT, TR and AN rates by the difference from 32 and leaves UT2 and UT1 alone', () => {
+    const hard = "20' UT2 r18-20 + 3 x 10' / 4' AT r24-26 + 4 x 250m / 1' AN r34-36"
+    expect(ratesForRaceRate(hard, 32)).toBe(hard)
+    expect(ratesForRaceRate(hard, 36)).toBe("20' UT2 r18-20 + 3 x 10' / 4' AT r28-30 + 4 x 250m / 1' AN r38-40")
+    expect(ratesForRaceRate("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r28-30", 28)).toBe("2 x 20' / 5' UT1 r20-22 + 3 x 2' / 2' TR r24-26")
+    expect(ratesForRaceRate("2' 96% AT r24 + 2' 104% AT r28", 34)).toBe("2' 96% AT r26 + 2' 104% AT r30")
+  })
+
+  it('keeps the hard zones above the steady ones at a low race rate, and inside what shorthand reads at a high one', () => {
+    // UT1 tops out at 22: AT, TR and AN stay two beats apart above it.
+    expect(ratesForRaceRate("3 x 10' / 4' AT r24-26 + 5 x 5' / 5' TR r28-30 + 6 x 500m / 3' AN r32-34", 24)).toBe(
+      "3 x 10' / 4' AT r22-24 + 5 x 5' / 5' TR r24-26 + 6 x 500m / 3' AN r26-28",
+    )
+    expect(ratesForRaceRate("6 x 250m / 2' AN r38-40", 46)).toBe("6 x 250m / 2' AN r48-50")
+  })
+
+  it('gives a ladder, pyramid or castle its steps at the rower\'s rates', () => {
+    const at = parseShorthand("3 x 10' / 4' AT r28-30")!
+    expect(steppedSession(at, 'ladder', 36)).toBe("3 x 10' AT ladder: 3 x (4' UT1 r22 + 4' AT r30 + 2' TR r34) / 4'")
+    expect(steppedSession(at, 'castle', 36)).toBe("3 x 10' AT castle: 3 x (2 x (2' 96% AT r28 + 2' 104% AT r32) + 2' 96% AT r28) / 4'")
+    // Left out, the rates are those of a race rate of 32.
+    expect(steppedSession(at, 'ladder')).toBe("3 x 10' AT ladder: 3 x (4' UT1 r22 + 4' AT r26 + 2' TR r30) / 4'")
+  })
+
+  it('builds the same plan for any race rate, with only the hard rates changed', () => {
+    const options: AtrOptions = { ...base, steadyVariety: STEADY_VARIATIONS, hardVariety: STEPPED_SHAPES }
+    const usual = generateAtrPlan(options)
+    expect(generateAtrPlan({ ...options, raceRate: 32 })).toEqual(usual)
+    const unrated = (text: string) => parseShorthand(text)!.map((iv) => ({ ...iv, rate: undefined }))
+    for (const raceRate of [24, 28, 36, 46]) {
+      const plan = generateAtrPlan({ ...options, raceRate })
+      let changed = 0
+      plan.weeks.forEach((week, w) =>
+        week.days.forEach((day, d) =>
+          day.forEach((text, i) => {
+            const was = usual.weeks[w].days[d][i]
+            expect(parseShorthand(text), `${raceRate}: ${text}`).not.toBeNull()
+            // The work is the same, piece for piece.
+            expect(unrated(text), `${raceRate}: ${text}`).toEqual(unrated(was))
+            // Steady rowing is as it was.
+            for (const [j, iv] of parseShorthand(text)!.entries()) {
+              if (iv.band === 'UT2' || iv.band === 'UT1') expect(iv.rate, text).toEqual(parseShorthand(was)![j].rate)
+              else if (iv.rate) expect(iv.rate.max, text).toBeLessThanOrEqual(50)
+            }
+            if (text !== was) changed++
+          }),
+        ),
+      )
+      expect(changed, `race rate ${raceRate}`).toBeGreaterThan(5)
+    }
   })
 })

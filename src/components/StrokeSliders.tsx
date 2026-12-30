@@ -15,7 +15,7 @@ import {
   type StrokeVar,
 } from '../model/strokeMechanics'
 
-interface StrokeTradeoffsProps {
+interface StrokeSlidersProps {
   /** The rower's 2K power and peak power, when the profile is filled in. */
   p2kWatts?: number
   peakWatts?: number
@@ -90,22 +90,23 @@ const fromPos = (name: StrokeVar, pos: number) => {
   return strokeFromCoord(name, lo + (width * pos) / STEPS)
 }
 
-export function StrokeTradeoffs({ p2kWatts, peakWatts, raceRate, onScience }: StrokeTradeoffsProps) {
+/**
+ * The relationship between split, rate, drive length, force and drag, as
+ * sliders. They start at the rower's 2K race stroke.
+ */
+export function StrokeSliders({ p2kWatts, peakWatts, raceRate, onScience }: StrokeSlidersProps) {
   const p2k = p2kWatts && p2kWatts > 0 ? p2kWatts : FALLBACK_P2K
   const peak = peakWatts && peakWatts > p2k ? peakWatts : p2k * FALLBACK_PEAK_RATIO
-  const rate = raceRate ?? DEFAULT_RACE_RATE
-  return (
-    <details className="glossary stroke-tradeoffs">
-      <summary>Relationship between split, rate, length, force and drag</summary>
-      {/* Keyed so a changed profile starts the sliders afresh. */}
-      <Sliders key={`${p2k}|${peak}|${rate}`} p2k={p2k} peak={peak} rate={rate} onScience={onScience} />
-    </details>
-  )
+  const clamp = (name: StrokeVar, v: number) => Math.min(STROKE_RANGE[name].max, Math.max(STROKE_RANGE[name].min, v))
+  const power = clamp('power', p2k)
+  const rate = clamp('rate', raceRate ?? DEFAULT_RACE_RATE)
+  // Keyed so a changed profile starts the sliders afresh.
+  return <Sliders key={`${power}|${peak}|${rate}`} power={power} peak={peak} rate={rate} onScience={onScience} />
 }
 
-function Sliders({ p2k, peak, rate, onScience }: { p2k: number; peak: number; rate: number; onScience?: () => void }) {
+function Sliders({ power, peak, rate, onScience }: { power: number; peak: number; rate: number; onScience?: () => void }) {
   const limits = limitsFromPeakPower(peak)
-  const [stroke, setStroke] = useState<StrokeState>(() => initialStroke(p2k, rate, limits))
+  const [stroke, setStroke] = useState<StrokeState>(() => initialStroke(power, rate, limits))
   const [locked, setLocked] = useState(START_LOCKS)
   // `needsDrag`: the move could go on if the drag factor were allowed to change.
   const [block, setBlock] = useState<{ on: StrokeVar; why: StrokeBlock; needsDrag: boolean } | null>(null)
@@ -133,7 +134,7 @@ function Sliders({ p2k, peak, rate, onScience }: { p2k: number; peak: number; ra
   }
 
   const reset = () => {
-    setStroke(initialStroke(p2k, rate, limits))
+    setStroke(initialStroke(power, rate, limits))
     setLocked(START_LOCKS)
     setBlock(null)
   }

@@ -7,7 +7,7 @@
 // the work each stroke must deliver (watts × 60 ÷ rate), and that is compared
 // with the work per stroke of the rower's 2K (2K power at their race rate).
 
-/** Used until the rower enters their own 2K race rate. */
+/** Where the 2K race rate starts, until the rower changes it to their own. */
 export const DEFAULT_RACE_RATE = 32
 /** A plausible average rate over a 2K. */
 export const RACE_RATE_MIN = 24

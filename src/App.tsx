@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   fitProfile,
   powerFromSplit,
+  resolveZones,
+  splitFromPower,
   withZones,
   DEFAULT_ZONE_CONFIG,
   type AthleteProfile,
@@ -15,8 +17,7 @@ import { parseTime, formatTime, formatSplit } from './lib/time'
 import { TierInsight } from './components/TierInsight'
 import { WorkoutList } from './components/WorkoutList'
 import { type EditableInterval, buildWorkoutFromIntervals, workoutToEditableIntervals } from './components/WorkoutBuilder'
-import { WorkoutView } from './components/WorkoutView'
-import { NerdGuide } from './components/NerdGuide'
+import { WorkoutView, type LeaveGuard } from './components/WorkoutView'
 import { SquadSheet } from './components/SquadSheet'
 import { NAMED_TIERS, type NamedTier, type RosterRower } from './model/roster'
 import { usePM5 } from './lib/pm5State'
@@ -25,18 +26,20 @@ import { Concept2Link } from './components/Concept2Link'
 import { TrainingReview } from './components/TrainingReview'
 import { TrainingPlanView } from './components/TrainingPlanView'
 import type { TestResultUse } from './components/TestResultPrompt'
-import type { PlanSession } from './model/plan'
+import { localDate, parsePlanText, todayIso, type PlanSession } from './model/plan'
+import { applySwaps } from './model/planAdapt'
+import { savedSwaps } from './lib/planSwapsState'
+import { SessionAlternatives } from './components/SessionAlternatives'
 import { usePlanSheet } from './lib/planSheetState'
 import { parseSheetUrl, readSheetHash, sheetWebUrl } from './lib/planSheet'
 import { formatShorthand } from './model/shorthand'
 import { BlockTargets, type BlockTargetInputs } from './components/BlockTargets'
 import { DEFAULT_RACE_RATE, RACE_RATE_MAX, RACE_RATE_MIN, parseRaceRate } from './model/strokeRate'
-import { resolvePhaseTargets } from './model/review'
+import { PHASE_LABEL, resolvePhaseTargets } from './model/review'
 import { STARTER_ID_PREFIX, STARTER_WORKOUTS } from './model/starters'
 import { TestPredictions } from './components/TestPredictions'
 import { TEST_DISTANCES, predictTestSeconds, testLabel, twoKFromTest } from './model/testPiece'
-import { Glossary } from './components/Glossary'
-import { StrokeTradeoffs } from './components/StrokeTradeoffs'
+import { Help } from './components/Help'
 import {
   loadState,
   saveState,
@@ -53,28 +56,54 @@ type Tab = 'profile' | 'workouts' | 'plan' | 'review' | 'squad'
 // The Squad tab is switched off. Its code and any saved roster are kept, so
 // setting this to true brings it back as it was.
 const SHOW_SQUAD: boolean = false
-type Route = Tab | 'nerd'
+// Every address is a section. Help and the science are shown over a section,
+// in a dialog, and have no address of their own beyond opening the app in it.
+type Route = Tab
+/** What the help dialog shows: the help itself, the science write-up, or the stroke sliders. */
+type HelpView = 'main' | 'science' | 'sliders'
+const HELP_VIEWS: HelpView[] = ['main', 'science', 'sliders']
+
+// '/nerdsplanation' is the science's old address; links to it still work.
+function helpViewFromPath(pathname: string): HelpView | null {
+  if (pathname === '/help') return 'main'
+  if (pathname === '/science' || pathname === '/nerdsplanation') return 'science'
+  return null
+}
+
+// The sections, in the order of the bar. The 'workouts' tab is shown as
+// Library: the workouts a rower has saved or built, as against the ones
+// they have been set (Plan) or have rowed. Those are the 'review' tab, shown
+// as Logbook.
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'plan', label: 'Plan' },
+  { id: 'workouts', label: 'Library' },
+  { id: 'review', label: 'Logbook' },
+  { id: 'profile', label: 'Profile' },
+  ...(SHOW_SQUAD ? [{ id: 'squad' as const, label: 'Squad' }] : []),
+]
 type ViewState =
   | { kind: 'create'; name?: string; intervals?: EditableInterval[] }
   | { kind: 'edit'; id: string }
   | { kind: 'view-saved'; id: string }
   // A session of the training plan: looked at and rowed, not edited.
-  | { kind: 'view-plan'; name: string; intervals: EditableInterval[] }
+  | { kind: 'view-plan'; name: string; intervals: EditableInterval[]; maxRedline?: number; date: string; index: number }
   | null
 
 function routeFromPath(pathname: string): Route | null {
   if (pathname === '/profile') return 'profile'
-  if (pathname === '/workouts') return 'workouts'
+  // '/workouts' is the library's old address; links to it still work.
+  if (pathname === '/library' || pathname === '/workouts') return 'workouts'
   if (pathname === '/plan') return 'plan'
-  if (pathname === '/review') return 'review'
+  // '/review' is the logbook's old address; links to it still work.
+  if (pathname === '/logbook' || pathname === '/review') return 'review'
   if (pathname === '/squad') return SHOW_SQUAD ? 'squad' : 'workouts'
-  // '/nerdsplanation' is the page's old address; links to it still work.
-  if (pathname === '/science' || pathname === '/nerdsplanation') return 'nerd'
   return null
 }
 
 function pathForRoute(r: Route): string {
-  return r === 'nerd' ? '/science' : `/${r}`
+  if (r === 'workouts') return '/library'
+  if (r === 'review') return '/logbook'
+  return `/${r}`
 }
 
 const DEFAULTS = {
@@ -86,7 +115,7 @@ const DEFAULTS = {
   estimateTier: 'competitive' as PresetTier,
   customPeakPowerInput: '',
   sixKInput: '',
-  raceRateInput: '',
+  raceRateInput: String(DEFAULT_RACE_RATE),
   savedWorkouts: [] as SavedWorkout[],
 }
 
@@ -109,6 +138,7 @@ function fingerprintWorkout(
     workValue: iv.workValue.trim(),
     restValue: iv.restValue.trim(),
     band: iv.band,
+    bandPercent: iv.bandPercent,
     zoneCap: iv.zoneCap,
     redlineTarget: iv.redlineTarget,
     cpPercent: iv.cpPercent,
@@ -122,6 +152,60 @@ function fingerprintWorkout(
 // True for first-time / incognito visitors — also true after the default-only
 // state has been auto-persisted on mount, so refreshes don't promote a user
 // who never touched anything to the Workouts tab.
+// A part of the Profile tab that stays folded until it is asked for. `note`
+// keeps its main figures in view while it is closed.
+// A question mark in a circle: the mark of the help, on its button and on a link that opens it.
+function HelpIcon() {
+  return (
+    <svg className="help-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M9.2 9.3a2.9 2.9 0 1 1 4.3 2.5c-.9.5-1.5 1.1-1.5 2.2M12 17.3v.1" />
+    </svg>
+  )
+}
+
+// The mark above each section's name when the bar is at the foot of a phone.
+function TabIcon({ tab }: { tab: Tab }) {
+  return (
+    <svg className="tab-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {tab === 'plan' && (<>
+        <rect x="3.5" y="5" width="17" height="15" rx="2" />
+        <path d="M3.5 10h17M8 3v4M16 3v4" />
+      </>)}
+      {tab === 'workouts' && (<>
+        <path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1z" />
+      </>)}
+      {tab === 'review' && (<>
+        <rect x="5" y="3.5" width="14" height="17" rx="2" />
+        <path d="M9 8.5h6M9 12h6M9 15.5h3.5" />
+      </>)}
+      {tab === 'profile' && (<>
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 20.5c1.2-3.6 4.3-5.5 8-5.5s6.8 1.9 8 5.5" />
+      </>)}
+      {tab === 'squad' && (<>
+        <circle cx="8" cy="9" r="3" />
+        <circle cx="17" cy="10" r="2.5" />
+        <path d="M2.5 19.5c.8-3 3-4.5 5.5-4.5s4.700 1.5 5.5 4.5M15 15.200c2.600-.4 5 .9 6 4.300" />
+      </>)}
+    </svg>
+  )
+}
+
+function ProfileSection({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <details className="profile-section">
+      <summary>
+        <span className="profile-section-title">{title}</span>
+        {note && <span className="profile-section-note">{note}</span>}
+      </summary>
+      <div className="profile-section-body">{children}</div>
+    </details>
+  )
+}
+
 function isFirstTimeLike(stored: Partial<PersistedState> | null): boolean {
   if (!stored) return true
   const customized =
@@ -218,7 +302,11 @@ function initialState() {
     customPeakPowerInput:
       (src?.customPeakPowerInput as string) ?? DEFAULTS.customPeakPowerInput,
     sixKInput: (src?.sixKInput as string) ?? DEFAULTS.sixKInput,
-    raceRateInput: typeof src?.raceRateInput === 'string' ? src.raceRateInput : DEFAULTS.raceRateInput,
+    // A profile saved when the rate could be left blank starts at the default.
+    raceRateInput:
+      typeof src?.raceRateInput === 'string' && src.raceRateInput.trim() !== ''
+        ? src.raceRateInput
+        : DEFAULTS.raceRateInput,
     savedWorkouts: [...savedWorkouts, ...starters],
     roster,
     zones,
@@ -296,10 +384,7 @@ function App() {
   const [squadWorkoutId, setSquadWorkoutId] = useState<string>(init.squadWorkoutId)
   const [shareStatuses, setShareStatuses] = useState<Record<string, 'copied' | 'error'>>({})
 
-  // UI state — `route` is the URL-bound page (profile, workouts, squad, the science page).
-  // `activeTab` is the currently-active tab; equals route when route is a tab,
-  // and is preserved as a fallback target when route is 'nerd' (so closing the
-  // NerdGuide returns to the tab the user was on).
+  // UI state — `route` is the URL-bound section in view.
   const initialRoute: Route = useMemo(() => {
     const r = routeFromPath(location.pathname)
     if (r) return r
@@ -310,29 +395,56 @@ function App() {
     return isFirstTimeLike(saved) ? 'profile' : 'workouts'
   }, [])
   const [route, setRouteState] = useState<Route>(initialRoute)
-  const [lastTab, setLastTab] = useState<Tab>(initialRoute === 'nerd' ? 'profile' : initialRoute)
-  const activeTab: Tab = route === 'nerd' ? lastTab : route
+  const activeTab: Tab = route
+  // The help dialog, when it is showing (see openHelp).
+  const [helpView, setHelpView] = useState<HelpView | null>(() => helpViewFromPath(location.pathname))
   const [view, setViewRaw] = useState<ViewState>(null)
   const viewKeyRef = useRef<string | null>(null)
+  // Read by setView, which is made once and outlives a render.
+  const routeRef = useRef(route)
+  useEffect(() => {
+    routeRef.current = route
+  }, [route])
+  // Where the rower asked to go while a workout was open (see `go`).
+  const pendingRouteRef = useRef<Route | null>(null)
+  // How far the page was scrolled when the view opened, to return to on closing it.
+  const scrollBackRef = useRef<number | null>(null)
+  const viewOpen = view !== null
+  useLayoutEffect(() => {
+    if (viewOpen || scrollBackRef.current === null) return
+    window.scrollTo(0, scrollBackRef.current)
+    scrollBackRef.current = null
+  }, [viewOpen])
   const popGuardRef = useRef(false)
   const pm5 = usePM5()
   const concept2 = useConcept2()
 
-  // Push a URL change for tab/nerd navigation and update local state.
-  // No-op when already on the target route.
-  const navigate = useCallback((target: Route) => {
+  // Push a URL change for a move between sections and update local state.
+  // No-op when already on the target route. With `replace`, the current
+  // history entry is reused and no new one is made.
+  const navigate = useCallback((target: Route, replace = false) => {
     if (target === route) return
-    history.pushState(null, '', pathForRoute(target) + location.search)
-    if (target !== 'nerd') setLastTab(target)
+    const url = pathForRoute(target) + location.search
+    if (replace) history.replaceState(null, '', url)
+    else history.pushState(null, '', url)
     setRouteState(target)
+    // A new section starts at its top. On a phone the bar is at the
+    // foot of the screen, and the page would otherwise stay scrolled down.
+    window.scrollTo(0, 0)
   }, [route])
 
-  // On mount, if the URL doesn't already reflect a known route (e.g. user
-  // landed on `/` or a legacy share URL with no path), rewrite it so the bar
-  // matches the visible page — making the link copyable as-is.
+  // On mount, if the URL isn't the route's own address (e.g. user landed on
+  // `/`, a legacy share URL with no path, or an old address such as
+  // `/workouts`), rewrite it so the bar matches the visible page — making the
+  // link copyable as-is.
   useEffect(() => {
-    if (routeFromPath(location.pathname) !== route) {
+    if (location.pathname !== pathForRoute(route)) {
       history.replaceState(null, '', pathForRoute(route) + location.search + location.hash)
+    }
+    // Opened at `/help` or `/science`: the dialog gets its history entry, as
+    // when it is opened by its button, so Back closes it and stays in the app.
+    if (helpView && !history.state?.help) {
+      history.pushState({ help: helpView, helpDepth: 1 }, '')
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -342,8 +454,10 @@ function App() {
   // changes (e.g. view-saved → edit) reuse the same entry. Closing the view
   // pops the entry so the URL/history match the visible state, and a
   // hardware back-button (popstate) closes the view without double-popping.
-  const leaveGuardRef = useRef<(() => boolean) | null>(null)
-  const registerLeaveGuard = useCallback((guard: (() => boolean) | null) => {
+  // The guard is given `leaving` when the rower is on their way somewhere
+  // else: the view calls it once they choose to save or discard.
+  const leaveGuardRef = useRef<LeaveGuard | null>(null)
+  const registerLeaveGuard = useCallback((guard: LeaveGuard | null) => {
     leaveGuardRef.current = guard
   }, [])
   const setView = useCallback((next: ViewState) => {
@@ -356,8 +470,24 @@ function App() {
       // it for one frame so the listener doesn't immediately close us.
       popGuardRef.current = true
       requestAnimationFrame(() => { popGuardRef.current = false })
+      // A workout opens at its title, not as far down as the list it was
+      // picked from was scrolled. The list is put back where it was on return.
+      scrollBackRef.current = window.scrollY
+      window.scrollTo(0, 0)
     } else if (next === null && wasOpen) {
-      if (history.state?.viewKey === viewKeyRef.current) {
+      const onViewEntry = history.state?.viewKey === viewKeyRef.current
+      const pending = pendingRouteRef.current
+      pendingRouteRef.current = null
+      if (pending && pending !== routeRef.current) {
+        // Closed by going to another section: the view's history entry
+        // becomes that section's, so Back returns to where the view was opened.
+        const url = pathForRoute(pending) + location.search
+        if (onViewEntry) history.replaceState(null, '', url)
+        else history.pushState(null, '', url)
+        setRouteState(pending)
+        scrollBackRef.current = null
+        window.scrollTo(0, 0)
+      } else if (onViewEntry) {
         history.back()
       }
       viewKeyRef.current = null
@@ -365,15 +495,77 @@ function App() {
     setViewRaw(next)
   }, [])
 
+  // Goes to a section or page from anywhere. An open workout is closed on the
+  // way; one with unsaved changes asks first, and goes on only once the rower
+  // has saved or discarded them.
+  const go = useCallback((target: Route, replace = false) => {
+    if (viewKeyRef.current === null) {
+      navigate(target, replace)
+      return
+    }
+    const leaving = () => { pendingRouteRef.current = target }
+    if (leaveGuardRef.current?.(leaving)) return
+    leaving()
+    setView(null)
+  }, [navigate, setView])
+
+  // Help is shown over whatever is on screen, so looking something up does not
+  // lose the rower's place. The science write-up and the stroke sliders are
+  // shown in the same dialog. Each has a history entry of its own (which keeps
+  // the key of an open workout), so the Back button steps from those to the
+  // help and from the help to the screen underneath. `helpDepth` counts those
+  // entries.
+  const openHelp = useCallback((view: HelpView) => {
+    if (history.state?.help === view) return
+    const depth = (history.state?.help ? history.state.helpDepth ?? 1 : 0) + 1
+    history.pushState({ ...(history.state ?? {}), help: view, helpDepth: depth }, '')
+    popGuardRef.current = true
+    requestAnimationFrame(() => { popGuardRef.current = false })
+    setHelpView(view)
+  }, [])
+  const closeHelp = useCallback(() => {
+    setHelpView(null)
+    if (history.state?.help) history.go(-(history.state.helpDepth ?? 1))
+  }, [])
+  // From the science or the sliders back to the help, which is the first of
+  // the dialog's entries when there is more than one. Opened straight at the
+  // sliders (from the Profile tab) or at the science (by its address) there
+  // is no help entry to go back to, so that entry becomes the help's.
+  const helpToMain = useCallback(() => {
+    const depth = history.state?.helpDepth ?? 1
+    if (depth > 1) {
+      history.go(-(depth - 1))
+      return
+    }
+    if (history.state?.help) history.replaceState({ ...history.state, help: 'main' }, '')
+    setHelpView('main')
+  }, [])
+  // A link in the help to a section. The help's history entry is not gone
+  // back over but reused for where the rower is going.
+  const leaveHelpFor = useCallback((target: Route) => {
+    if (viewKeyRef.current === null && target === routeRef.current) {
+      closeHelp()
+      return
+    }
+    setHelpView(null)
+    const onHelpEntry = !!history.state?.help
+    if (onHelpEntry) {
+      const viewKey = history.state.viewKey
+      history.replaceState(viewKey ? { viewKey } : null, '')
+    }
+    go(target, onHelpEntry)
+  }, [closeHelp, go])
+
   useEffect(() => {
     const handlePop = (e: PopStateEvent) => {
       // Always sync route from the current URL — covers back/forward between
       // /profile, /workouts, /squad and /science.
       const r = routeFromPath(location.pathname)
         ?? (isFirstTimeLike(loadState()) ? 'profile' : 'workouts')
-      if (r !== 'nerd') setLastTab(r)
       setRouteState(r)
       if (popGuardRef.current) return
+      // Back closes the help or steps back from the science to it, and Forward shows it again.
+      setHelpView(HELP_VIEWS.find((v) => v === e.state?.help) ?? null)
       if (!e.state?.viewKey) {
         // Back was pressed with unsaved edits: put the view's history entry
         // back and let the view ask what to do.
@@ -392,7 +584,8 @@ function App() {
   }, [])
   const [profileShareStatus, setProfileShareStatus] = useState<'' | 'copied' | 'error'>('')
   const [theme, setTheme] = useState<Theme>(loadTheme)
-  const [helpOpen, setHelpOpen] = useState(() => isFirstTimeLike(loadState()))
+  // A first visit gets one line on the Profile tab saying where to begin.
+  const [firstVisit] = useState(() => isFirstTimeLike(loadState()))
 
   // Shared workouts land via `#wkt.v1.…` hash. Strip the hash first (so the
   // share URL doesn't re-trigger on reload), then auto-save the workout
@@ -405,8 +598,8 @@ function App() {
     sharedHandledRef.current = true
     const w = readHashWorkout()
     if (!w) return
-    // Strip the share hash and pin the path to /workouts so the visible URL
-    // reflects what's on screen (a saved workout, viewed via the Workouts tab).
+    // Strip the share hash and pin the path to /library so the visible URL
+    // reflects what's on screen (a saved workout, viewed in the library).
     history.replaceState(null, '', pathForRoute('workouts'))
     const incoming = w.intervals as EditableInterval[]
     const fp = fingerprintWorkout(w.name, incoming, w.maxRedline)
@@ -426,7 +619,6 @@ function App() {
         ...prev,
       ])
     }
-    setLastTab('workouts')
     setRouteState('workouts')
     setView({ kind: 'view-saved', id })
     // savedWorkouts is read once on mount — re-running this on changes would
@@ -444,7 +636,6 @@ function App() {
     const ref = readSheetHash(location.hash)
     if (!ref) return
     history.replaceState(null, '', pathForRoute('plan'))
-    setLastTab('plan')
     setRouteState('plan')
     const current = planSheet.url ? parseSheetUrl(planSheet.url) : null
     if (current && current.id === ref.id && current.gid === ref.gid) return
@@ -558,6 +749,13 @@ function App() {
     () => (profile ? withZones(fitProfile(profile), zoneConfig) : null),
     [profile, zoneConfig],
   )
+  // The zone targets in one line, for the folded Training zones section.
+  const zoneNote = useMemo(() => {
+    if (!fit) return undefined
+    const r = resolveZones(fit, zoneConfig)
+    const split = (watts: number) => formatSplit(splitFromPower(watts))
+    return `UT2 ${split(r.ut2Watts)} · UT1 ${split(r.ut1Watts)} · LT2 ${split(r.atWatts)}`
+  }, [fit, zoneConfig])
   // What the blank "From my tests" fields are currently estimated as, shown
   // greyed in the empty inputs.
   const estimated6K = useMemo(
@@ -660,7 +858,7 @@ function App() {
       ...(isCustom ? { estimateTier } : {}),
       customPeakPowerInput,
       sixKInput,
-      ...(parseRaceRate(raceRateInput) !== null ? { raceRateInput } : {}),
+      ...(parseRaceRate(raceRateInput) !== null && raceRate !== DEFAULT_RACE_RATE ? { raceRateInput } : {}),
       zones,
     })
     const ok = await copyToClipboard(url)
@@ -745,18 +943,59 @@ function App() {
   }
 
 
-  const handleOpenPlanSession = (session: PlanSession) => {
+  // The day of the plan session last opened, for the calendar to come back to.
+  const [planDate, setPlanDate] = useState<string | undefined>(undefined)
+  // The dialog of similar and alternate workouts for the plan session that is open.
+  const [alternativesOpen, setAlternativesOpen] = useState(false)
+  const handleOpenPlanSession = (session: PlanSession, at: { date: string; index: number }) => {
     if (!session.workout) return
-    setView({ kind: 'view-plan', name: session.text, intervals: workoutToEditableIntervals(session.workout) })
+    setAlternativesOpen(false)
+    // The calendar goes back to the day of the session last looked at.
+    setPlanDate(at.date)
+    setView({
+      kind: 'view-plan',
+      // A session with a heading is named by it.
+      name: session.workout.name,
+      intervals: workoutToEditableIntervals(session.workout),
+      maxRedline: session.workout.maxRedline,
+      ...at,
+    })
   }
+
+  // The plan's erg sessions in order, as this rower has them, for stepping from the open one to its neighbours.
+  const planSessions = useMemo(() => {
+    // Read afresh whenever the open session changes: a swap made from it changes the plan.
+    if (view?.kind !== 'view-plan') return []
+    const plan = applySwaps(parsePlanText(planText).plan, savedSwaps())
+    return plan.days.flatMap((d) =>
+      d.sessions.flatMap((session, index) => (session.workout ? [{ date: d.date, index, session, block: d.block }] : [])),
+    )
+  }, [planText, view])
 
   const renderView = () => {
     if (!view) return null
     if (view.kind === 'view-plan') {
-      const { name, intervals } = view
+      const { name, intervals, maxRedline } = view
+      const at = planSessions.findIndex((p) => p.date === view.date && p.index === view.index)
+      const before = at > 0 ? planSessions[at - 1] : undefined
+      const after = at >= 0 ? planSessions[at + 1] : undefined
+      const today = todayIso()
+      const day = localDate(view.date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
+      const block = at >= 0 ? planSessions[at].block : null
+      const sameDay = planSessions.filter((p) => p.date === view.date)
+      const planDay = {
+        label: [
+          view.date === today ? `Today, ${day}` : day,
+          sameDay.length > 1 && at >= 0 ? `session ${sameDay.indexOf(planSessions[at]) + 1} of ${sameDay.length}` : null,
+          block ? PHASE_LABEL[block] : null,
+        ].filter(Boolean).join(' · '),
+        onPrevious: before ? () => handleOpenPlanSession(before.session, { date: before.date, index: before.index }) : undefined,
+        onNext: after ? () => handleOpenPlanSession(after.session, { date: after.date, index: after.index }) : undefined,
+      }
       return (
+        <>
         <WorkoutView
-          key={`plan-${name}`}
+          key={`plan-${view.date}-${view.index}-${name}`}
           mode="view-preset"
           fit={fit}
           raceRate={raceRate}
@@ -764,13 +1003,34 @@ function App() {
           concept2={concept2}
           initialName={name}
           initialIntervals={intervals}
+          initialMaxRedline={maxRedline}
           onCopy={() => {
             const id = generateId()
-            setSavedWorkouts((prev) => [{ id, name, intervals, maxRedline: 100 }, ...prev])
+            setSavedWorkouts((prev) => [{ id, name, intervals, maxRedline: maxRedline ?? 100 }, ...prev])
             setView({ kind: 'view-saved', id })
           }}
+          planDay={planDay}
+          onAlternatives={fit && view.date >= todayIso() ? () => setAlternativesOpen(true) : undefined}
           onClose={() => setView(null)}
         />
+        {alternativesOpen && fit && (
+          <SessionAlternatives
+            fit={fit}
+            raceRate={raceRate}
+            planText={planText}
+            library={planLibrary}
+            date={view.date}
+            index={view.index}
+            onClose={() => setAlternativesOpen(false)}
+            onChanged={(session) => {
+              // The view moves to whatever is in that place on the plan now.
+              setAlternativesOpen(false)
+              if (session?.workout) handleOpenPlanSession(session, { date: view.date, index: view.index })
+              else setView(null)
+            }}
+          />
+        )}
+        </>
       )
     }
     if (view.kind === 'edit' || view.kind === 'view-saved') {
@@ -818,108 +1078,67 @@ function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <h1>Ergometry</h1>
-        <p>Target splits for any erg workout.</p>
+        <div className="app-title">
+          <h1>Ergometry</h1>
+          <p>Target splits for any erg workout.</p>
+        </div>
+        {/* Help is at the head of every screen, where it is looked for. */}
+        <button type="button" className="app-help" aria-haspopup="dialog" onClick={() => openHelp('main')}>
+          <HelpIcon />
+          Help
+        </button>
       </header>
-
-      {route === 'nerd' ? (
-        <NerdGuide onClose={() => { history.back() }} />
-      ) : view ? renderView() : (<>
-      <details
-        className="how-it-works"
-        open={helpOpen}
-        onToggle={(e) => setHelpOpen((e.currentTarget as HTMLDetailsElement).open)}
-      >
-        <summary>How it works</summary>
-        <ol>
-          <li>
-            <strong>Profile</strong>: enter your 2K (or a longer test such as a 6K) and pick a tier. That sets your two thresholds (LT1 and LT2) and your five training zones: UT2, UT1, AT, TR and AN. Have both a 2K and a recent all-out 6K? Choose <em>From my tests</em> and the app fits your own fade from 2K to 6K instead of an average rower's.
-          </li>
-          <li>
-            <strong>Workouts</strong>: start from the workouts provided or build your own. Give each interval a zone, drag the pace bar to an exact split, or choose <em>Best effort</em> and the app finds the fastest splits you can hold across the whole session.
-          </li>
-          <li>
-            <strong>Row it</strong>: connect a Concept2 PM5 over Bluetooth to load the workout onto the erg and row to a full-screen target. The target changes colour as you go from on pace to too fast, and long steady rows warn you if your heart rate drifts up. Afterwards, upload the row to your Concept2 Logbook.
-          </li>
-          <li>
-            <strong>Plan</strong>: follow your coach's Google Sheet, import a plan from a spreadsheet or build one here, and see it as a calendar with your own target splits for every erg session.
-          </li>
-          {SHOW_SQUAD && <li>
-            <strong>Squad</strong>: for coaches. Enter your rowers' 2K times to get everyone's target splits for one workout on a single sheet.
-          </li>}
-        </ol>
-        <p className="hint">
-          Targets are estimates from a critical-power model fitted to your profile. They are worked out from watts alone, and assume you row at the stroke rate and technique that suit you. Your data stays in this browser.
-        </p>
-        <StrokeTradeoffs
-          p2kWatts={fit?.p2kWatts}
-          peakWatts={fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined}
-          raceRate={parseRaceRate(raceRateInput)}
-          onScience={() => navigate('nerd')}
+      {helpView && (
+        <Help
+          view={helpView}
+          onClose={closeHelp}
+          onGo={leaveHelpFor}
+          onScience={() => openHelp('science')}
+          onSliders={() => openHelp('sliders')}
+          onMain={helpToMain}
+          sliders={{
+            p2kWatts: fit?.p2kWatts,
+            peakWatts: fit ? fit.cpWatts + fit.wPrimeMortonJoules / fit.kSeconds : undefined,
+            raceRate,
+          }}
+          squad={SHOW_SQUAD}
         />
-        <Glossary />
-        <p className="hint">
-          <button
-            type="button"
-            className="link-button nerd-link"
-            onClick={() => navigate('nerd')}
-          >
-            The science →
-          </button>
-          <span className="nerd-link-hint"> the model, the maths and the references.</span>
-        </p>
-      </details>
+      )}
 
-
-      <nav className="tab-bar" role="tablist">
-        <button
-          role="tab"
-          aria-selected={activeTab === 'profile'}
-          className={`tab-btn${activeTab === 'profile' ? ' active' : ''}`}
-          onClick={() => navigate('profile')}
-        >
-          Profile
-        </button>
-        <button
-          role="tab"
-          aria-selected={activeTab === 'workouts'}
-          className={`tab-btn${activeTab === 'workouts' ? ' active' : ''}`}
-          onClick={() => navigate('workouts')}
-        >
-          Workouts
-        </button>
-        <button
-          role="tab"
-          aria-selected={activeTab === 'plan'}
-          className={`tab-btn${activeTab === 'plan' ? ' active' : ''}`}
-          onClick={() => navigate('plan')}
-        >
-          Plan
-        </button>
-        <button
-          role="tab"
-          aria-selected={activeTab === 'review'}
-          className={`tab-btn${activeTab === 'review' ? ' active' : ''}`}
-          onClick={() => navigate('review')}
-        >
-          Review
-        </button>
-        {SHOW_SQUAD && <button
-          role="tab"
-          aria-selected={activeTab === 'squad'}
-          className={`tab-btn${activeTab === 'squad' ? ' active' : ''}`}
-          onClick={() => navigate('squad')}
-        >
-          Squad
-        </button>}
+      {/* The sections are on every screen, so there is always one tap to any
+          of them. Only the full-screen rowing display covers the bar. */}
+      <nav className="tab-bar" aria-label="Sections">
+        {TABS.map((t) => {
+          const current = activeTab === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              className={`tab-btn${current ? ' active' : ''}`}
+              aria-current={current ? 'page' : undefined}
+              onClick={() => go(t.id)}
+            >
+              <TabIcon tab={t.id} />
+              {t.label}
+            </button>
+          )
+        })}
       </nav>
 
+      {view ? renderView() : (<>
       {activeTab === 'profile' && (
         <section className="panel">
           <h2>Your profile</h2>
           <p className="panel-intro">
             Your test and tier anchor every prediction on the other tabs. The tier sets how much your pace fades on longer pieces — if you have both a 2K and a 6K, <em>From my tests</em> measures that fade instead of assuming it.
           </p>
+          {firstVisit && (
+            <p className="start-here">
+              <strong>Start here.</strong> Enter your best 2K time and pick the tier that fits you. Your target
+              splits for every workout are then in the{' '}
+              <button type="button" className="link-button" onClick={() => go('workouts')}>Library</button>.
+            </p>
+          )}
           {/* "From my tests" keeps its 2K with its other tests, below the tiers. */}
           {!isCustom && <div className="twok-inputs has-distance">
               <label className="field">
@@ -1199,15 +1418,53 @@ function App() {
             </div>
           )}
 
-          <div className="rate-hints">
+          {!profile && (
+            <p className="error">
+              {usesTest
+                ? `Enter a plausible ${testLabel(testMeters)} time (one that matches a 2K of 5:00–15:00).`
+                : 'Enter a plausible 2K time (5:00–15:00).'}
+            </p>
+          )}
+          {fit && <TestPredictions fit={fit} />}
+
+          {/* Everything below explains or tunes the figures above, so it is
+              folded: the page opens on what goes in and what comes out. */}
+          <div className="profile-sections">
+            {fit && (
+              <ProfileSection
+                title="Sustainable pace and W′"
+                note={`${formatSplit(splitFromPower(fit.cpWatts))} /500m · ${(fit.wPrimeJoules / 1000).toFixed(1)} kJ`}
+              >
+                <TierInsight fit={fit} />
+              </ProfileSection>
+            )}
+            {fit && (
+              <ProfileSection title="Training zones" note={zoneNote}>
+                <ZoneSettings
+                  fit={fit}
+                  config={zoneConfig}
+                  zones={zones}
+                  thresholdIsFitted={profile?.sixKSeconds !== undefined}
+                  onChange={setZones}
+                />
+              </ProfileSection>
+            )}
+            <ProfileSection
+              title="2K race stroke rate"
+              note={raceRateInvalid ? <span className="error">not a usable rate</span> : `${raceRate} spm`}
+            >
+              <div className="rate-hints">
             <label className="field">
-              <span>2K race stroke rate (optional)</span>
+              <span>Strokes per minute</span>
               <input
                 type="text"
                 inputMode="decimal"
                 value={raceRateInput}
                 onChange={(e) => setRaceRateInput(e.target.value)}
-                placeholder={String(DEFAULT_RACE_RATE)}
+                // Never left empty: a cleared field goes back to where it started.
+                onBlur={() => {
+                  if (raceRateInput.trim() === '') setRaceRateInput(String(DEFAULT_RACE_RATE))
+                }}
               />
               {raceRateInvalid ? (
                 <span className="error">
@@ -1216,36 +1473,30 @@ function App() {
               ) : (
                 <span className="hint">
                   Your average strokes per minute in a 2K. No target depends on it: every split assumes your own
-                  choice of rate, drive length and drag factor. It is used for two things. When a workout sets a
-                  stroke rate, the work each stroke must do is compared with your 2K race stroke, and the interval is
-                  marked as a heavy stroke above 120% of it. It is also where the rate slider in the relationship section
-                  (inside "How it works") starts. Leave blank to use {DEFAULT_RACE_RATE}.
+                  choice of rate, drive length and drag factor. When a workout sets a stroke rate, the work each
+                  stroke must do is compared with your 2K race stroke, and the interval is marked as a heavy stroke
+                  above 120% of it.
                 </span>
               )}
             </label>
+              </div>
+              {/* The stroke sliders start from this rate. They are a demonstration and live in the help,
+                  so here there is only the way to them. */}
+              <p className="rate-try">
+                {/* The help's own mark, since that is where the link leads. */}
+                <button type="button" className="link-button" aria-haspopup="dialog" onClick={() => openHelp('sliders')}>
+                  <HelpIcon />
+                  How split, rate, length, force and drag relate →
+                </button>
+                <span> a demonstration, not a setting.</span>
+              </p>
+            </ProfileSection>
+            <ProfileSection title="Training block targets" note="the zone mix a plan aims for">
+              <BlockTargets targets={blockTargets} onChange={setBlockTargets} />
+            </ProfileSection>
           </div>
 
-          {!profile && (
-            <p className="error">
-              {usesTest
-                ? `Enter a plausible ${testLabel(testMeters)} time (one that matches a 2K of 5:00–15:00).`
-                : 'Enter a plausible 2K time (5:00–15:00).'}
-            </p>
-          )}
-          {fit && <TierInsight fit={fit} />}
-          {fit && <TestPredictions fit={fit} />}
-          {fit && (
-            <ZoneSettings
-              fit={fit}
-              config={zoneConfig}
-              zones={zones}
-              thresholdIsFitted={profile?.sixKSeconds !== undefined}
-              onChange={setZones}
-            />
-          )}
-
-          <BlockTargets targets={blockTargets} onChange={setBlockTargets} />
-
+          <h3 className="profile-heading">Settings</h3>
           <Concept2Link concept2={concept2} />
 
           <label className="field estimate-tier">
@@ -1258,9 +1509,9 @@ function App() {
                 saveTheme(next)
               }}
             >
-              <option value="system">Match this device</option>
               <option value="light">Light</option>
               <option value="dark">Dark</option>
+              <option value="system">Match this device</option>
             </select>
             <span className="hint">Saved on this device only.</span>
           </label>
@@ -1273,9 +1524,9 @@ function App() {
 
       {activeTab === 'workouts' && (
         <section className="panel">
-          <h2>Target splits</h2>
+          <h2>Workout library</h2>
           <p className="panel-intro">
-            The splits to aim for in each of your workouts. Tap <em>+ Add workout</em> to build your own, or tap a card to open it.
+            Workouts you have saved or built, each with the splits to aim for. Tap a card to open it and row it, or <em>+ Add workout</em> to build your own.
           </p>
           <WorkoutList
             fit={fit}
@@ -1293,7 +1544,7 @@ function App() {
         <section className="panel">
           <h2>Training plan</h2>
           <p className="panel-intro">
-            Your coach's plan as a calendar, with your own target splits for each erg session. Tap a session to open it and load it onto the erg.
+            Your coach's plan as a calendar, with your own target splits for each erg session. Tap a session to open it and load it onto the erg, or to pick a similar or alternate workout in its place.
           </p>
           <TrainingPlanView
             fit={fit}
@@ -1310,12 +1561,14 @@ function App() {
             }}
             logbookConnected={concept2.status === 'connected'}
             onOpenSession={handleOpenPlanSession}
+            initialDate={planDate}
+            raceRate={raceRate}
           />
         </section>
       )}
       {activeTab === 'review' && (
         <section className="panel">
-          <h2>Training review</h2>
+          <h2>Training logbook</h2>
           <p className="panel-intro">
             Your training in the Concept2 Logbook, set against the zones of your current profile. It starts with the last four weeks.
           </p>

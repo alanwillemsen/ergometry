@@ -20,25 +20,19 @@ import {
   type PlanSession,
   type SessionLoad,
 } from '../model/plan'
-import { formatSplit } from '../lib/time'
-import { workoutFromShorthand } from '../model/shorthand'
+import { formatSplit, sessionLength } from '../lib/time'
+import { sessionName, splitTitle } from '../model/shorthand'
+import { savedSwaps, storeSwaps } from '../lib/planSwapsState'
 import { BlockName } from './BlockName'
 import { TestResultPrompt, type TestProfile } from './TestResultPrompt'
 import { useLoggedResults } from '../lib/loggedResultsState'
-import { CORE_PHASES, groupSessions } from '../model/review'
+import { groupSessions } from '../model/review'
 import {
   applySwaps,
-  isHardSession,
-  easySwapText,
-  plainSteady,
-  steadyOptions,
-  type SteadyKind,
-  moveTarget,
   swapKey,
-  swapOut,
+  undoSwap,
   weekProgress,
   weekVerdict,
-  type Swap,
   type Swaps,
   type WeekProgress,
 } from '../model/planAdapt'
@@ -46,6 +40,7 @@ import { PlanBuilder } from './PlanBuilder'
 import { builderFromPlan, builderToRows, emptyBuilderPlan, type BuilderPlan } from '../model/planBuilder'
 import type { PlanSheetState } from '../lib/planSheetState'
 import { appPlanLink, parseSheetUrl, sheetWebUrl } from '../lib/planSheet'
+import { Term } from './Term'
 
 export interface TrainingPlanViewProps {
   fit: FittedProfile | null
@@ -62,7 +57,11 @@ export interface TrainingPlanViewProps {
   /** True when the Concept2 Logbook can be read, to look a test's time up. */
   logbookConnected?: boolean
   /** Open a session that is a workout, to see its splits and load it onto the erg. */
-  onOpenSession: (session: PlanSession) => void
+  onOpenSession: (session: PlanSession, at: { date: string; index: number }) => void
+  /** The day the calendar opens on: the session last opened. Left out = today. */
+  initialDate?: string
+  /** The rower's 2K race stroke rate, for the plan builder's guide. */
+  raceRate?: number
   /** Today, for tests. */
   now?: Date
 }
@@ -80,29 +79,33 @@ function savedAnswered(): Set<string> {
   }
 }
 const VIEW_KEY = 'plan-view-v1'
+// Two clicks on a day of the month within this long are a double click.
+const DOUBLE_CLICK_MS = 400
 
-/** The calendar the rower last chose; the month until they choose. */
+/** The calendar the rower last chose. Until they choose it is the month,
+ *  except on a phone, where a month's cells are too small to say anything. */
 function savedView(): CalendarView {
+  let saved: string | null = null
   try {
-    return localStorage.getItem(VIEW_KEY) === 'week' ? 'week' : 'month'
+    saved = localStorage.getItem(VIEW_KEY)
   } catch {
-    return 'month'
+    // Private browsing: fall through to the default for this screen.
   }
+  if (saved === 'week' || saved === 'month') return saved
+  const narrow = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(max-width: 600px)').matches
+  return narrow ? 'week' : 'month'
 }
 
-// Hard sessions this rower has swapped for an easy row. Theirs alone: the
-// coach's plan is not changed.
-const SWAPS_KEY = 'plan-swaps-v1'
-function savedSwaps(): Swaps {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(SWAPS_KEY) ?? '{}')
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return {}
-    const ok = (e: [string, unknown]): e is [string, Swap] =>
-      !!e[1] && typeof e[1] === 'object' && typeof (e[1] as Swap).text === 'string'
-    return Object.fromEntries(Object.entries(v).filter(ok))
-  } catch {
-    return {}
-  }
+/** The day the calendar opens on: today, unless this week holds nothing and
+ *  the plan has sessions still to come, when it is the first of those. A plan
+ *  that starts next month would otherwise open on an empty calendar. */
+function openingDate(plan: { days: PlanDay[] }, today: string): string {
+  const monday = mondayOf(today)
+  const sunday = addDays(monday, 6)
+  const planned = plan.days.filter((d) => d.sessions.length > 0)
+  if (planned.some((d) => d.date >= monday && d.date <= sunday)) return today
+  return planned.find((d) => d.date > today)?.date ?? today
 }
 
 const km = (meters: number) => `${(meters / 1000).toFixed(meters >= 9950 ? 0 : 1)} km`
@@ -128,21 +131,6 @@ export function ShareBar({ shares, label }: { shares: Record<TrainingZone, numbe
   )
 }
 
-const STEADY_KIND_LABEL: Record<SteadyKind, string> = {
-  plain: 'Plain steady',
-  rate: 'Rate steps',
-  drills: 'Technical drills',
-  distance: 'By distance',
-  saved: 'Your saved workout',
-}
-const STEADY_KIND_HINT: Record<SteadyKind, string> = {
-  plain: 'One rate throughout.',
-  rate: '5 minutes at rate 18, 3 at 20 and 2 at 22, over and over.',
-  drills: '2 minutes of a drill at rate 18 at every 10-minute mark; row the drills light and ignore the split.',
-  distance: 'Each piece set in metres.',
-  saved: '',
-}
-
 export function SessionChip({ load }: { load: SessionLoad | null | undefined }) {
   if (!load) return null
   const c = load.category
@@ -154,8 +142,6 @@ function SessionItem({
   load,
   detail,
   onOpen,
-  onSwap,
-  onVary,
   onUndoSwap,
   onDropMoved,
 }: {
@@ -163,23 +149,23 @@ function SessionItem({
   load: SessionLoad | null | undefined
   /** Also show time and distance (the Today card). */
   detail?: boolean
-  onOpen: (s: PlanSession) => void
-  /** Given for a hard session still to come: trade it for an easy row. */
-  onSwap?: () => void
-  /** Given for a steady session still to come: choose another way to row it. */
-  onVary?: () => void
+  onOpen: () => void
   /** Given for a session the rower swapped: put the coach's one back. */
   onUndoSwap?: () => void
   /** Given where the hard session moved to a later day: drop it instead. */
   onDropMoved?: () => void
 }) {
   if (!session.workout) return <li className="plan-session plan-session-text">{session.text}</li>
+  // A session is shown by its heading, and a long line with no heading by a
+  // short name made from its pieces. The line itself is then the tooltip.
+  const { title, body } = splitTitle(session.text)
+  const name = session.workout.name
   return (
     <li>
-      <button type="button" className="plan-session plan-session-workout" onClick={() => onOpen(session)}>
+      <button type="button" className="plan-session plan-session-workout" onClick={onOpen} title={name !== body ? body : undefined}>
         <span className="plan-session-main">
           <SessionChip load={load} />
-          <span className="plan-session-name">{session.text}</span>
+          <span className="plan-session-name">{name}</span>
         </span>
         {load && (
           <span className="plan-session-split">
@@ -187,22 +173,23 @@ function SessionItem({
             <span className="unit"> /500m</span>
           </span>
         )}
-        {detail && load && (
+        {load && (
           <span className="plan-session-meta">
-            {hoursMinutes(load.workSeconds + load.restSeconds)}
-            {load.restSeconds > 0 ? ' with rests' : ''} · about {km(load.meters)}
+            {sessionLength(load.workSeconds, load.restSeconds, !detail)}
+            {detail && ` · about ${km(load.meters)}`}
           </span>
         )}
+        {detail && title && <span className="plan-session-meta plan-session-body">{body}</span>}
       </button>
       {session.swappedFrom && (
         <p className="plan-swap">
           {session.sameWork ? (
-            <>Your choice in place of <span className="plan-swap-was">{session.swappedFrom}</span>.</>
+            <>Your choice in place of <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>.</>
           ) : session.movedFrom ? (
-            <>Moved here from {dayLong(session.movedFrom)}, in place of <span className="plan-swap-was">{session.swappedFrom}</span>.</>
+            <>Moved here from {dayLong(session.movedFrom)}, in place of <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>.</>
           ) : (
             <>
-              Your swap for <span className="plan-swap-was">{session.swappedFrom}</span>
+              Your swap for <span className="plan-swap-was">{sessionName(session.swappedFrom)}</span>
               {session.movedTo
                 ? `, which has moved to ${dayLong(session.movedTo)}.`
                 : '. It is dropped, not moved to a later day.'}
@@ -217,21 +204,11 @@ function SessionItem({
           )}
         </p>
       )}
-      {onVary && (
-        <p className="plan-swap">
-          <button type="button" className="link-button" onClick={onVary}>Row this a different way</button>
-        </p>
-      )}
-      {onSwap && (
-        <p className="plan-swap">
-<button type="button" className="link-button" onClick={onSwap}>HRV low or fatigued? Swap this session</button>
-        </p>
-      )}
     </li>
   )
 }
 
-export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, library = [], targets, testProfile, logbookConnected = false, onOpenSession, now }: TrainingPlanViewProps) {
+export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, library = [], targets, testProfile, logbookConnected = false, onOpenSession, initialDate, raceRate, now }: TrainingPlanViewProps) {
   const today = useMemo(() => todayIso(now), [now])
   const parsed = useMemo(() => parsePlanText(planText, { today: now }), [planText, now])
   // The coach's plan, and the same plan with this rower's swaps applied. The
@@ -279,76 +256,35 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
     return map
   }, [plan, fit])
   const loadOf = (s: PlanSession) => loads.get(s.text) ?? null
-  // Any session text paced for this rower, and their UT2 pace, for offering other ways to row a steady session.
-  const paceText = useMemo(() => {
-    const seen = new Map<string, SessionLoad | null>()
-    return (text: string) => {
-      if (!seen.has(text)) {
-        const workout = fit ? workoutFromShorthand(text) : null
-        seen.set(text, workout && fit ? sessionLoad(workout, fit) : null)
-      }
-      return seen.get(text) ?? null
-    }
-  }, [fit])
-  const ut2Pace = useMemo(() => (paceText('10k UT2 r18-20')?.workSeconds ?? 0) / 20, [paceText])
-
   const saveSwaps = (next: Swaps) => {
     setSwaps(next)
-    try {
-      localStorage.setItem(SWAPS_KEY, JSON.stringify(next))
-    } catch {
-      // Storage refused: the swap lasts for this visit only.
-    }
+    storeSwaps(next)
   }
-  // The swap and undo links for one session, where they apply: a hard session
-  // from today on can be traded in, and a swap can always be put back.
+  // A session the rower changed can be put back from the plan itself. Changing
+  // one is done from the session once it is open (see SessionAlternatives).
   const swapLinks = (date: string, index: number, s: PlanSession) => {
-    if (s.swappedFrom) {
-      // A session that moved is put back along with the one it traded places with.
-      const key = swapKey(date, index, s.swappedFrom)
-      const pair = swaps[key]?.pair
-      const without = Object.fromEntries(Object.entries(swaps).filter(([k]) => k !== key && k !== pair))
-      return {
-        onUndoSwap: () => saveSwaps(without),
-        // Where the hard session moved to a later day, it can be let go altogether:
-        // this day keeps its easy row and the later day gets its own back.
-        onDropMoved: s.movedTo ? () => saveSwaps({ ...without, [key]: { text: s.text } }) : undefined,
-      }
+    if (!s.swappedFrom) return {}
+    const key = swapKey(date, index, s.swappedFrom)
+    const without = undoSwap(swaps, date, index, s)
+    return {
+      onUndoSwap: () => saveSwaps(without),
+      // Where the hard session moved to a later day, it can be let go altogether:
+      // this day keeps its easy row and the later day gets its own back.
+      onDropMoved: s.movedTo ? () => saveSwaps({ ...without, [key]: { text: s.text } }) : undefined,
     }
-    const load = loadOf(s)
-    if (date < today || !load) return {}
-    // A steady row can be rowed another way; the choices are worked out when asked for.
-    if (!isHardSession(load)) {
-      return s.workout && plainSteady(s.workout.intervals, ut2Pace) ? { onVary: () => setVaryAsk({ date, index, session: s }) } : {}
-    }
-    // Asked about first: the explanation and what will happen are in a dialog.
-    return { onSwap: () => setSwapAsk({ date, index, session: s }) }
   }
-  const [swapAsk, setSwapAsk] = useState<{ date: string; index: number; session: PlanSession } | null>(null)
-  // Another way to row a steady session: asked for, then chosen from a list.
-  const [varyAsk, setVaryAsk] = useState<{ date: string; index: number; session: PlanSession } | null>(null)
-  const varyOptions = useMemo(
-    () => (varyAsk && fit ? steadyOptions(varyAsk.session.text, library, paceText) : []),
-    [varyAsk, fit, library, paceText],
-  )
-  const chooseVary = (text: string) => {
-    if (!varyAsk) return
-    const live = Object.entries(swaps).filter(([k]) => k.slice(0, 10) >= today)
-    saveSwaps({ ...Object.fromEntries(live), [swapKey(varyAsk.date, varyAsk.index, varyAsk.session.text)]: { text, same: true } })
-    setVaryAsk(null)
-  }
-  const confirmSwap = () => {
-    if (!swapAsk) return
-    // Swaps for days gone by are dropped as new ones are made.
-    const live = Object.entries(swaps).filter(([k]) => k.slice(0, 10) >= today)
-    saveSwaps({ ...Object.fromEntries(live), ...swapOut(plan, swapAsk.date, swapAsk.index, loadOf) })
-    setSwapAsk(null)
-  }
-  // Where the session would go, to say so before the rower agrees.
-  const swapTo = swapAsk ? moveTarget(plan, swapAsk.date, swapAsk.index, loadOf) : null
-  const swapToSession = swapTo ? days.get(swapTo.date)?.sessions[swapTo.index] : null
 
-  const [selected, setSelected] = useState(today)
+  const [selected, setSelected] = useState(() => initialDate ?? openingDate(plan, today))
+  // When the plan itself changes (built, imported, or read from the sheet) and
+  // the week on show has nothing in the new one, move to where it has.
+  const [shownText, setShownText] = useState(planText)
+  if (shownText !== planText) {
+    setShownText(planText)
+    const shownMonday = mondayOf(selected)
+    const shownSunday = addDays(shownMonday, 6)
+    const empty = !plan.days.some((d) => d.sessions.length > 0 && d.date >= shownMonday && d.date <= shownSunday)
+    if (empty) setSelected(openingDate(plan, today))
+  }
   const [view, setView] = useState<CalendarView>(savedView)
   const chooseView = (v: CalendarView) => {
     setView(v)
@@ -364,10 +300,47 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
 
   const todayPlan = days.get(today)
   const selectedPlan = days.get(selected)
+  // A day the plan has no row for, such as a rest day, takes its week's block.
+  const selectedBlock = selectedPlan ? selectedPlan.block : planWeek(days, mondayOf(selected)).block
   const next = plan.days.find((d) => d.date > today && d.sessions.length > 0)
 
   // Month grid: whole weeks covering the month the chosen day is in.
   const monthStart = `${selected.slice(0, 8)}01`
+
+  // A day of the month is picked by one click, which lists it under the
+  // calendar and goes nowhere. A second click straight after it, so a double
+  // click or a double tap, opens the day's erg session when it has just one.
+  const lastPickRef = useRef<{ date: string; at: number; turned: boolean } | null>(null)
+  const todayRef = useRef<HTMLElement>(null)
+  const dayRef = useRef<HTMLDivElement>(null)
+  const revealRef = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(revealRef.current), [])
+  /** `at` is when the click happened: the event's own time stamp, in milliseconds. */
+  const pickDay = (date: string, at: number) => {
+    const last = lastPickRef.current
+    const again = last !== null && at - last.at < DOUBLE_CLICK_MS
+    // A day of another month turns the page, which puts a different day under
+    // the pointer. The second click of a double click is not meant for that one.
+    if (again && last.turned) return
+    window.clearTimeout(revealRef.current)
+    if (again && last.date === date) {
+      lastPickRef.current = null
+      const ergs = (days.get(date)?.sessions ?? []).flatMap((session, index) => (session.workout ? [{ session, index }] : []))
+      if (ergs.length === 1) return onOpenSession(ergs[0].session, { date, index: ergs[0].index })
+    } else {
+      lastPickRef.current = { date, at, turned: date.slice(0, 7) !== monthStart.slice(0, 7) }
+    }
+    setSelected(date)
+    // The day's sessions are listed under the calendar, or in the Today card
+    // above it, and either may be off a phone's screen. It is brought into
+    // view once a second click can no longer be coming: the page must not
+    // move under a double tap.
+    revealRef.current = window.setTimeout(() => {
+      const still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      const shown = date === today ? todayRef.current : dayRef.current
+      shown?.scrollIntoView?.({ block: 'nearest', behavior: still ? 'auto' : 'smooth' })
+    }, DOUBLE_CLICK_MS)
+  }
   const monthLabel = localDate(monthStart).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
   const gridStart = mondayOf(monthStart)
   const nextMonthStart = (() => {
@@ -424,6 +397,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
           targets={targets}
           initial={builder}
           library={library}
+          raceRate={raceRate}
           now={now}
           onCancel={() => setBuilder(null)}
           onDelete={() => {
@@ -481,91 +455,6 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
         </div>
       )}
 
-      {varyAsk && (
-        <div className="leave-prompt-backdrop" onClick={() => setVaryAsk(null)}>
-          <div
-            className="leave-prompt plan-swap-ask plan-vary-ask"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="plan-vary-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 id="plan-vary-title">Row this a different way</h3>
-            <p className="plan-swap-what">{varyAsk.session.text}</p>
-            <p>
-              Every choice here is UT2 at the same target split, so your week's time in each zone stays as planned.
-              Only your own plan changes, and you can put it back.
-            </p>
-            {varyOptions.length === 0 ? (
-              <p>There is no other way to offer for this session.</p>
-            ) : (
-              <ul className="plan-vary-list">
-                {varyOptions.map((o) => {
-                  const planned = loadOf(varyAsk.session)
-                  const diff = planned ? Math.round((o.load.workSeconds - planned.workSeconds) / 60) : 0
-                  return (
-                    <li key={o.text}>
-                      <button type="button" className="plan-vary-option" onClick={() => chooseVary(o.text)}>
-                        <strong>{STEADY_KIND_LABEL[o.kind]}</strong>
-                        <span className="plan-vary-text">{o.text}</span>
-                        <span className="plan-vary-meta">
-                          {STEADY_KIND_HINT[o.kind] && `${STEADY_KIND_HINT[o.kind]} `}
-                          {hoursMinutes(o.load.workSeconds)} of rowing
-                          {diff !== 0 && `, ${Math.abs(diff)} min ${diff < 0 ? 'shorter' : 'longer'} than planned`}
-                          {`, about ${km(o.load.meters)}.`}
-                        </span>
-                      </button>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-            <div className="leave-prompt-actions">
-              <button type="button" className="view-secondary-btn" autoFocus onClick={() => setVaryAsk(null)}>
-                Keep it as planned
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {swapAsk && (
-        <div className="leave-prompt-backdrop" onClick={() => setSwapAsk(null)}>
-          <div
-            className="leave-prompt plan-swap-ask"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="plan-swap-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 id="plan-swap-title">Swap this hard session?</h3>
-            <p className="plan-swap-what">{swapAsk.session.text}</p>
-            <p>
-              This is for days when you are sick, run down or badly short of sleep, or when your morning HRV has sat
-              well below your own normal for several days.
-            </p>
-            <p>
-              One low reading, or feeling flat beforehand, is normal before a hard session and usually passes in the
-              warm-up.
-            </p>
-            <p>
-              <strong>What happens:</strong>{' '}
-              {swapTo && swapToSession
-                ? `it trades places with the easy row on ${dayLong(swapTo.date)} (${swapToSession.text}), so the week keeps its work. That is the nearest day that leaves enough recovery around your other hard sessions.`
-                : `it becomes an easy row (${easySwapText(loadOf(swapAsk.session)?.workSeconds ?? 0)}) and the hard work is dropped. No day in the next three could take it without crowding your other hard sessions.`}
-            </p>
-            <p>Only your own plan changes, and you can put it back.</p>
-            <div className="leave-prompt-actions">
-              <button type="button" className="leave-prompt-save" onClick={confirmSwap}>
-                {swapTo ? 'Swap the two days' : 'Swap for an easy row'}
-              </button>
-              <button type="button" className="view-secondary-btn" autoFocus onClick={() => setSwapAsk(null)}>
-                Keep it as planned
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {dueTest && testProfile && (
         <TestResultPrompt
           key={testKey(dueTest)}
@@ -585,7 +474,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
 
       {hasPlan && (
         <>
-          <section className="plan-today" aria-label="Today">
+          <section className="plan-today" aria-label="Today" ref={todayRef}>
             <div className="plan-head">
               <h3>Today · {dayLong(today)}</h3>
               {todayPlan?.block && <BlockName phase={todayPlan.block} targets={targets} editHint />}
@@ -593,7 +482,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
             {todayPlan && todayPlan.sessions.length > 0 ? (
               <ul className="plan-sessions">
                 {todayPlan.sessions.map((s, i) => (
-                  <SessionItem key={i} session={s} load={loadOf(s)} detail onOpen={onOpenSession} {...swapLinks(today, i, s)} />
+                  <SessionItem key={i} session={s} load={loadOf(s)} detail onOpen={() => onOpenSession(s, { date: today, index: i })} {...swapLinks(today, i, s)} />
                 ))}
               </ul>
             ) : (
@@ -605,7 +494,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                     <button type="button" className="link-button" onClick={() => setSelected(next.date)}>
                       {weekday(next.date)} {dayShort(next.date)}
                     </button>
-                    , {next.sessions.map((s) => s.text).join('; ')}.
+                    , {next.sessions.map((s) => s.workout?.name ?? s.text).join('; ')}.
                   </>
                 )}
               </p>
@@ -649,7 +538,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                     {d && d.sessions.length > 0 ? (
                       <ul className="plan-sessions">
                         {d.sessions.map((s, j) => (
-                          <SessionItem key={j} session={s} load={loadOf(s)} onOpen={onOpenSession} {...swapLinks(date, j, s)} />
+                          <SessionItem key={j} session={s} load={loadOf(s)} onOpen={() => onOpenSession(s, { date, index: j })} {...swapLinks(date, j, s)} />
                         ))}
                       </ul>
                     ) : (
@@ -681,7 +570,7 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                     <tr>
                       <th scope="col">Zone</th>
                       {TRAINING_ZONES.map((z) => (
-                        <th scope="col" key={z} className={`zone-text-${z.toLowerCase()}`}>{z}</th>
+                        <th scope="col" key={z} className={`zone-text-${z.toLowerCase()}`}><Term term={z} /></th>
                       ))}
                     </tr>
                   </thead>
@@ -747,24 +636,19 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                   date === selected && date !== today && 'is-selected',
                   date.slice(0, 7) !== monthStart.slice(0, 7) && 'is-outside',
                 ].filter(Boolean).join(' ')
-                const what = d?.sessions.map((s) => s.text).join('; ')
+                const what = d?.sessions.map((s) => s.workout?.name ?? s.text).join('; ')
                 return (
                   <button
                     type="button"
                     key={date}
                     className={cls}
-                    onClick={() => {
-                      setSelected(date)
-                      // A day with one erg workout and nothing else opens it straight away.
-                      const only = d?.sessions.length === 1 ? d.sessions[0] : null
-                      if (only?.workout) onOpenSession(only)
-                    }}
+                    onClick={(e) => pickDay(date, e.timeStamp)}
                     aria-label={`${dayLong(date)}${block ? `, ${PHASE_LABEL[block]}` : ''}${what ? `: ${what}` : ', nothing planned'}`}
                     aria-pressed={date === selected}
                   >
                     <span className="plan-cell-num">
                       {localDate(date).getDate()}
-                      {letter && <span className="plan-cell-block" aria-hidden="true">{letter}</span>}
+                      {letter && block && <span className="plan-cell-block" aria-hidden="true" title={PHASE_LABEL[block]}>{letter}</span>}
                     </span>
                     {d?.sessions.map((s, i) => {
                       const c = s.workout ? loads.get(s.text)?.category : undefined
@@ -779,22 +663,17 @@ export function TrainingPlanView({ fit, planText, onPlanTextChange, sheet, libra
                 )
               })}
             </div>
-            {gridDays.some((date) => days.get(date)?.block) && (
-              <p className="plan-block-key">
-                {CORE_PHASES.map((phase) => (
-                  <span key={phase} className={`plan-block-key-item plan-cell-${PHASE_LABEL[phase][0].toLowerCase()}`}>
-                    <span className="plan-cell-block" aria-hidden="true">{PHASE_LABEL[phase][0]}</span> {PHASE_LABEL[phase]}
-                  </span>
-                ))}
-              </p>
-            )}
+            {/* No key to the block letters: the day picked names its block, as the Today card does. */}
             {selected !== today && selected.slice(0, 7) === monthStart.slice(0, 7) && (
-              <div className="plan-day" aria-live="polite">
-                <h4>{dayLong(selected)}</h4>
+              <div className="plan-day" aria-live="polite" ref={dayRef}>
+                <div className="plan-head">
+                  <h4>{dayLong(selected)}</h4>
+                  {selectedBlock && <BlockName phase={selectedBlock} targets={targets} editHint />}
+                </div>
                 {selectedPlan && selectedPlan.sessions.length > 0 ? (
                   <ul className="plan-sessions">
                     {selectedPlan.sessions.map((s, i) => (
-                      <SessionItem key={i} session={s} load={loadOf(s)} detail onOpen={onOpenSession} {...swapLinks(selected, i, s)} />
+                      <SessionItem key={i} session={s} load={loadOf(s)} detail onOpen={() => onOpenSession(s, { date: selected, index: i })} {...swapLinks(selected, i, s)} />
                     ))}
                   </ul>
                 ) : (
@@ -1119,6 +998,12 @@ function SessionHelp() {
           <tr><th scope="row"><code>2 x 20' / 5' UT1 + 10' AT</code></th><td>Sets joined with +</td></tr>
           <tr><th scope="row"><code>3 x (5' r18 + 3' r20 + 2' r22) / 1' UT2</code></th><td>Sets in brackets are rowed as one and repeated; the rest, zone or rate after the brackets is for the whole group</td></tr>
           <tr><th scope="row"><code>10' UT2 r18-20 + 2' UT2 r18 [legs only]</code></th><td>A note in square brackets is shown to the rower during that piece</td></tr>
+          <tr><th scope="row"><code>2' 96% AT r24 + 2' 104% AT r28</code></th><td>A percentage before a zone is of that zone's target power: a little under AT, then a little over. UT2, UT1 and AT only</td></tr>
+          <tr><th scope="row"><code>20' 92% CP</code></th><td>92% of critical power</td></tr>
+          <tr><th scope="row"><code>3' 80% effort</code></th><td>80% of the way from critical power to all-out for a piece of that length</td></tr>
+          <tr><th scope="row"><code>4 x 1k / 4' redline 70%</code></th><td>Each piece ends with 70% of the reserve (W′) used</td></tr>
+          <tr><th scope="row"><code>6 x 500m / 2' max redline 80%</code></th><td>Written last: best effort that never uses more than 80% of the reserve</td></tr>
+          <tr><th scope="row"><code>Threshold castle: 3 x (2' 96% AT + 2' 104% AT) / 4'</code></th><td>Text before a colon and a space is a heading: rowers see it in place of the long line, and the workout when they open it</td></tr>
           <tr><th scope="row"><code>2k test</code></th><td>A single all-out piece</td></tr>
           <tr><th scope="row"><code>Weights</code></th><td>Anything else is shown as written</td></tr>
         </tbody>
@@ -1333,7 +1218,7 @@ function RowedAgainstPlan({ progress: p, lastWeek }: { progress: WeekProgress; l
             <tr>
               <th scope="col">Minutes</th>
               {TRAINING_ZONES.map((z) => (
-                <th scope="col" key={z} className={`zone-text-${z.toLowerCase()}`}>{z}</th>
+                <th scope="col" key={z} className={`zone-text-${z.toLowerCase()}`}><Term term={z} /></th>
               ))}
             </tr>
           </thead>

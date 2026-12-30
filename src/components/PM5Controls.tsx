@@ -92,6 +92,11 @@ export function PM5Controls({ workout, prediction, maxSplits, zones, pm5, concep
             <p className="pm5-hint">
               Press <strong>Connect</strong> on the PM5 menu to make it discoverable.
             </p>
+            <ul className="empty-what">
+              <li><strong>Loads this workout</strong> onto the erg over Bluetooth, every interval and rest.</li>
+              <li><strong>Shows your target split full screen</strong> while you row. On steady rows it shows when you go faster than your zone.</li>
+              <li><strong>Uploads the row</strong> to your Concept2 Logbook afterwards, if you have connected it.</li>
+            </ul>
           </div>
         )}
 

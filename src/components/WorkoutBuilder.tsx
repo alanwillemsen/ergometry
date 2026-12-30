@@ -34,6 +34,8 @@ import { HEAVY_STROKE_RATIO, strokeLoad } from '../model/strokeRate'
 import { STROKE_RANGE, bestCaseForce, limitsFromPeakPower } from '../model/strokeMechanics'
 import { RedlineChart } from './RedlineChart'
 import { PaceBar } from './PaceBar'
+import { Term } from './Term'
+import { groupIntervalUnits, intervalIdAt, type IntervalUnit } from './intervalUnits'
 import { parseTime, formatSplit, formatDuration } from '../lib/time'
 
 export type RepKind = 'distance' | 'duration'
@@ -50,6 +52,8 @@ export interface EditableInterval {
   // the pace). All are profile-relative so a saved workout rescales when the
   // profile changes or the workout is shared.
   band?: Band
+  // Set from plan shorthand such as "95% AT": percent of the band's target power.
+  bandPercent?: number
   // TR / AN pill: Best effort, but no faster than the zone's target.
   zoneCap?: ZoneCap
   // Anaerobic slider: Redline at the end of this interval, as a percent of
@@ -108,6 +112,8 @@ function parseValue(kind: RepKind, raw: string): number {
 }
 
 export const DEFAULT_MAX_REDLINE = 100
+// The most reps one row of the editor can be set to.
+const MAX_REPS = 60
 
 export function normalizeMaxRedline(v: unknown): number {
   return typeof v === 'number' && isFinite(v) ? Math.max(0, Math.min(100, v)) : DEFAULT_MAX_REDLINE
@@ -117,6 +123,7 @@ export function normalizeMaxRedline(v: unknown): number {
 function clearTargets(iv: EditableInterval): EditableInterval {
   const next = { ...iv }
   delete next.band
+  delete next.bandPercent
   delete next.zoneCap
   delete next.redlineTarget
   delete next.cpPercent
@@ -132,8 +139,10 @@ export function workoutToEditableIntervals(workout: Workout): EditableInterval[]
       iv.work.kind === 'distance' ? String(iv.work.meters) : formatDuration(iv.work.seconds)
     const restValue = iv.rest.kind === 'duration' ? formatDuration(iv.rest.seconds) : '0:00'
     const e: EditableInterval = { id: newIntervalId(), workKind, workValue, restValue }
-    if (iv.band) e.band = iv.band
-    else if (iv.zoneCap) e.zoneCap = iv.zoneCap
+    if (iv.band) {
+      e.band = iv.band
+      if (typeof iv.bandPercent === 'number') e.bandPercent = iv.bandPercent
+    } else if (iv.zoneCap) e.zoneCap = iv.zoneCap
     else if (typeof iv.cpPercent === 'number') e.cpPercent = iv.cpPercent
     else if (typeof iv.effortPercent === 'number') e.effortPercent = iv.effortPercent
     else if (typeof iv.lockedWbalPercent === 'number') {
@@ -171,8 +180,10 @@ export function buildWorkoutFromIntervals(
       rest = restVal === 0 ? { kind: 'none' } : { kind: 'duration', seconds: restVal }
     }
     const iv: WorkoutInterval = { work, rest }
-    if (s.band) iv.band = s.band
-    else if (s.zoneCap) iv.zoneCap = s.zoneCap
+    if (s.band) {
+      iv.band = s.band
+      if (typeof s.bandPercent === 'number') iv.bandPercent = s.bandPercent
+    } else if (s.zoneCap) iv.zoneCap = s.zoneCap
     else if (typeof s.cpPercent === 'number') iv.cpPercent = s.cpPercent
     else if (typeof s.effortPercent === 'number') iv.effortPercent = s.effortPercent
     else if (typeof s.redlineTarget === 'number') {
@@ -227,6 +238,22 @@ export function WorkoutBuilder({
       return new Set(prev).add(id)
     })
 
+  // Repeats are shown as one row. See groupIntervalUnits for what `breaks` is.
+  const [breaks, setBreaks] = useState<Set<string>>(new Set())
+  const units = useMemo(() => groupIntervalUnits(intervals, breaks), [intervals, breaks])
+  const addBreaks = (ids: (string | undefined)[]) =>
+    setBreaks((prev) => {
+      const fresh = ids.filter((id): id is string => !!id && !prev.has(id))
+      return fresh.length === 0 ? prev : new Set([...prev, ...fresh])
+    })
+  const membersOf = (u: IntervalUnit) => intervals.slice(u.start, u.start + u.count)
+  // A row that has been changed by hand stays the row it is: it does not fold
+  // into a neighbour it happens to match while it is being typed in.
+  const keepApart = (u: IntervalUnit) => {
+    const after = u.start + u.count
+    addBreaks([u.id, after < intervals.length ? intervalIdAt(intervals, after) : undefined])
+  }
+
   const enterSelectMode = () => setSelectMode(true)
   const exitSelectMode = () => { setSelectMode(false); setSelected(new Set()) }
   const toggleSelect = (id: string) =>
@@ -234,14 +261,19 @@ export function WorkoutBuilder({
 
   const copySelected = () => {
     if (selected.size === 0) return
-    const entries = intervals
-      .map((iv, i) => ({ iv, i, id: iv.id ?? `idx-${i}` }))
-      .filter(({ id }) => selected.has(id))
-    if (entries.length === 0) return
-    const lastIdx = entries[entries.length - 1].i
-    const copies = entries.map(({ iv }) => ({ ...iv, id: newIntervalId() }))
+    const chosen = units.filter((u) => selected.has(u.id))
+    if (chosen.length === 0) return
+    const lastUnit = chosen[chosen.length - 1]
+    // Each copied row stays a row of its own, apart from what it was copied from.
+    const starts: string[] = []
+    const copies = chosen.flatMap((u) => {
+      const made = membersOf(u).map((iv) => ({ ...iv, id: newIntervalId() }))
+      starts.push(made[0].id)
+      return made
+    })
     const next = intervals.slice()
-    next.splice(lastIdx + 1, 0, ...copies)
+    next.splice(lastUnit.start + lastUnit.count, 0, ...copies)
+    addBreaks(starts)
     onChange({ intervals: next })
     exitSelectMode()
   }
@@ -284,25 +316,27 @@ export function WorkoutBuilder({
     [settled, fit, readOnly],
   )
 
-  const setInt = (i: number, patch: Partial<EditableInterval>) => {
-    onChange({ intervals: intervals.map((s, idx) => (idx === i ? { ...s, ...patch } : s)) })
+  // Every edit is made to a row, and so to each rep in it.
+  const editUnit = (u: IntervalUnit, fn: (s: EditableInterval, idx: number) => EditableInterval) => {
+    keepApart(u)
+    onChange({
+      intervals: intervals.map((s, idx) => (idx >= u.start && idx < u.start + u.count ? fn(s, idx) : s)),
+    })
   }
-  const replaceInt = (i: number, fn: (s: EditableInterval) => EditableInterval) => {
-    onChange({ intervals: intervals.map((s, idx) => (idx === i ? fn(s) : s)) })
-  }
+  const setInt = (u: IntervalUnit, patch: Partial<EditableInterval>) => editUnit(u, (s) => ({ ...s, ...patch }))
   // Targets are mutually exclusive; setting one clears the rest.
   // band === undefined is "Auto": no target, the solver picks the pace.
-  const setBand = (i: number, band: Band | undefined) =>
-    replaceInt(i, (s) => (band ? { ...clearTargets(s), band } : clearTargets(s)))
-  const setZoneCap = (i: number, zoneCap: ZoneCap) =>
-    replaceInt(i, (s) => ({ ...clearTargets(s), zoneCap }))
+  const setBand = (u: IntervalUnit, band: Band | undefined) =>
+    editUnit(u, (s) => (band ? { ...clearTargets(s), band } : clearTargets(s)))
+  const setZoneCap = (u: IntervalUnit, zoneCap: ZoneCap) =>
+    editUnit(u, (s) => ({ ...clearTargets(s), zoneCap }))
   // Change an interval's length. A split the user set by hand above LT2 is
   // stored relative to the interval's all-out power, which moves with the
   // length, so it is re-pinned here to keep the split where they put it.
-  const setWork = (i: number, patch: Pick<EditableInterval, 'workValue'> & { workKind?: RepKind }) =>
-    replaceInt(i, (s) => {
+  const setWork = (u: IntervalUnit, patch: Pick<EditableInterval, 'workValue'> & { workKind?: RepKind }) =>
+    editUnit(u, (s, idx) => {
       const next = { ...s, ...patch }
-      const split = prediction?.perIntervalSplitsSeconds[i]
+      const split = prediction?.perIntervalSplitsSeconds[idx]
       if (s.effortPercent == null || !fit || split == null || !isFinite(split)) return next
       const built = buildWorkoutFromIntervals('', [next])
       if (!built) return next
@@ -310,10 +344,10 @@ export function WorkoutBuilder({
     })
   // Pin an interval to a typed split. The split is converted to a profile-
   // relative target on the spot; the absolute pace is never stored.
-  const setSplit = (i: number, splitSeconds: number) => {
+  const setSplit = (u: IntervalUnit, splitSeconds: number) => {
     if (!workout || !fit) return
-    const pin = pinFromPower(workout.intervals[i], powerFromSplit(splitSeconds), fit)
-    replaceInt(i, (s) => ({ ...clearTargets(s), ...pin }))
+    const power = powerFromSplit(splitSeconds)
+    editUnit(u, (s, idx) => ({ ...clearTargets(s), ...pinFromPower(workout.intervals[idx], power, fit) }))
   }
   // Best effort intervals (and reserve settings saved by the old Anaerobic
   // slider) are the only ones the workout max steers.
@@ -324,29 +358,49 @@ export function WorkoutBuilder({
     const template = intervals.length > 0
       ? { ...intervals[intervals.length - 1], id: newIntervalId() }
       : emptyInterval()
+    // A new interval starts as a copy of the last one, but as a row of its
+    // own: it is there to be changed, not to be one more rep.
+    addBreaks([template.id])
     onChange({ intervals: [...intervals, template] })
     if (template.id) setOpenIds(new Set([template.id]))
   }
-  const duplicateInt = (i: number) => {
-    const source = intervals[i]
-    if (!source) return
-    const copy = { ...source, id: newIntervalId() }
+  const duplicateUnit = (u: IntervalUnit) => {
+    const copies = membersOf(u).map((iv) => ({ ...iv, id: newIntervalId() }))
     const next = intervals.slice()
-    next.splice(i + 1, 0, copy)
+    next.splice(u.start + u.count, 0, ...copies)
+    addBreaks([copies[0].id])
     onChange({ intervals: next })
   }
-  const removeInt = (i: number) => {
-    if (intervals.length === 1) return
-    onChange({ intervals: intervals.filter((_, idx) => idx !== i) })
+  const removeUnit = (u: IntervalUnit) => {
+    if (units.length === 1) return
+    onChange({ intervals: intervals.filter((_, idx) => idx < u.start || idx >= u.start + u.count) })
   }
-  const reorderInt = (activeId: string, overId: string) => {
-    const from = intervals.findIndex((iv) => iv.id === activeId)
-    const to = intervals.findIndex((iv) => iv.id === overId)
+  // How many times a row is rowed: more reps are copies of its last one.
+  const setReps = (u: IntervalUnit, reps: number) => {
+    const n = Math.max(1, Math.min(MAX_REPS, Math.round(reps)))
+    if (n === u.count) return
+    const next = intervals.slice()
+    if (n < u.count) {
+      next.splice(u.start + n, u.count - n)
+    } else {
+      const last = intervals[u.start + u.count - 1]
+      const more = Array.from({ length: n - u.count }, () => ({ ...last, id: newIntervalId() }))
+      next.splice(u.start + u.count, 0, ...more)
+    }
+    onChange({ intervals: next })
+  }
+  // Give each rep of a row a row of its own, to change one of them.
+  const separateUnit = (u: IntervalUnit) => addBreaks(membersOf(u).map((iv, k) => iv.id ?? `idx-${u.start + k}`))
+  const reorderUnit = (activeId: string, overId: string) => {
+    const from = units.findIndex((u) => u.id === activeId)
+    const to = units.findIndex((u) => u.id === overId)
     if (from < 0 || to < 0 || from === to) return
-    const next = intervals.slice()
-    const [moved] = next.splice(from, 1)
-    next.splice(to, 0, moved)
-    onChange({ intervals: next })
+    const order = units.slice()
+    const [moved] = order.splice(from, 1)
+    order.splice(to, 0, moved)
+    // Rows keep their shape after a move, whatever they end up next to.
+    addBreaks(units.map((u) => u.id))
+    onChange({ intervals: order.flatMap(membersOf) })
   }
 
   const sensors = useSensors(
@@ -357,14 +411,11 @@ export function WorkoutBuilder({
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event
     if (over && active.id !== over.id) {
-      reorderInt(String(active.id), String(over.id))
+      reorderUnit(String(active.id), String(over.id))
     }
   }
 
-  const sortableIds = useMemo(
-    () => intervals.map((iv, idx) => iv.id ?? `idx-${idx}`),
-    [intervals],
-  )
+  const sortableIds = useMemo(() => units.map((u) => u.id), [units])
 
   return (
     <div className={`builder${readOnly ? ' is-readonly' : ''}`}>
@@ -440,7 +491,7 @@ export function WorkoutBuilder({
           )
         ))}
 
-      {intervals.length > 1 && !selectMode && (() => {
+      {units.length > 1 && !selectMode && (() => {
         const allOpen = sortableIds.every((id) => openIds.has(id))
         return (
           <div className="seg-expand-all">
@@ -457,31 +508,42 @@ export function WorkoutBuilder({
 
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
         <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
-          {intervals.map((iv, i) => {
-            const id = iv.id ?? `idx-${i}`
+          {units.map((u) => {
+            const id = u.id
+            const i = u.start
+            const lastIdx = u.start + u.count - 1
+            // The sliders stop at what the hardest-pressed rep can do.
+            let limit: IntervalLimit | null = null
+            for (let k = u.start; k <= lastIdx; k++) {
+              const l = limits?.[k]
+              if (l && (!limit || l.fastestSplit > limit.fastestSplit)) limit = l
+            }
             return (
               <SortableIntervalCard
                 key={id}
                 id={id}
-                iv={iv}
+                iv={intervals[i]}
                 idx={i}
+                reps={u.count}
                 readOnly={readOnly}
-                open={intervals.length === 1 || (openIds.has(id) && !selectMode)}
-                collapsible={intervals.length > 1}
+                open={units.length === 1 || (openIds.has(id) && !selectMode)}
+                collapsible={units.length > 1}
                 onToggleOpen={() => toggleOpen(id)}
-                canRemove={intervals.length > 1}
+                canRemove={units.length > 1}
                 selectMode={selectMode}
                 isSelected={selected.has(id)}
                 onToggleSelect={() => toggleSelect(id)}
-                setInt={setInt}
-                setBand={setBand}
-                setZoneCap={setZoneCap}
-                setWork={setWork}
-                setSplit={setSplit}
-                onDuplicate={() => duplicateInt(i)}
-                onRemove={() => removeInt(i)}
+                setInt={(_, patch) => setInt(u, patch)}
+                setBand={(_, band) => setBand(u, band)}
+                setZoneCap={(_, zoneCap) => setZoneCap(u, zoneCap)}
+                setWork={(_, patch) => setWork(u, patch)}
+                setSplit={(_, split) => setSplit(u, split)}
+                onReps={(n) => setReps(u, n)}
+                onSeparate={() => separateUnit(u)}
+                onDuplicate={() => duplicateUnit(u)}
+                onRemove={() => removeUnit(u)}
                 prediction={prediction}
-                limit={limits?.[i] ?? null}
+                limit={limit}
                 fit={fit}
                 raceRate={raceRate}
                 maxSplit={maxSplits?.[i] ?? null}
@@ -496,7 +558,7 @@ export function WorkoutBuilder({
           <button className="add-seg" type="button" onClick={addInt}>
             + Add interval
           </button>
-          {intervals.length >= 2 && (
+          {units.length >= 2 && (
             <button className="select-btn" type="button" onClick={enterSelectMode}>
               Select
             </button>
@@ -513,7 +575,7 @@ export function WorkoutBuilder({
           >
             {selected.size === 0
               ? 'Select intervals above'
-              : `Duplicate ${selected.size} interval${selected.size > 1 ? 's' : ''}`}
+              : `Duplicate ${selected.size} row${selected.size > 1 ? 's' : ''}`}
           </button>
           <button className="cancel-select-btn" type="button" onClick={exitSelectMode}>
             Cancel
@@ -547,7 +609,9 @@ export function WorkoutBuilder({
 interface SortableIntervalCardProps {
   id: string
   iv: EditableInterval
+  // The first interval of the row; a row of repeats covers `reps` from here.
   idx: number
+  reps: number
   readOnly: boolean
   open: boolean
   // False when this is the only interval: nothing to gain from closing it.
@@ -562,6 +626,8 @@ interface SortableIntervalCardProps {
   setZoneCap: (i: number, zoneCap: ZoneCap) => void
   setWork: (i: number, patch: Pick<EditableInterval, 'workValue'> & { workKind?: RepKind }) => void
   setSplit: (i: number, splitSeconds: number) => void
+  onReps: (reps: number) => void
+  onSeparate: () => void
   onDuplicate: () => void
   onRemove: () => void
   prediction: WorkoutPrediction | null
@@ -577,6 +643,7 @@ function SortableIntervalCard({
   id,
   iv,
   idx: i,
+  reps,
   readOnly,
   open,
   collapsible,
@@ -590,6 +657,8 @@ function SortableIntervalCard({
   setZoneCap,
   setWork,
   setSplit,
+  onReps,
+  onSeparate,
   onDuplicate,
   onRemove,
   prediction,
@@ -607,6 +676,23 @@ function SortableIntervalCard({
     transition,
     zIndex: isDragging ? 10 : undefined,
   }
+  const lastIdx = i + reps - 1
+  // "3", or "3–7" for a row of repeats.
+  const indexLabel = reps > 1 ? `${i + 1}–${lastIdx + 1}` : String(i + 1)
+  const rowName = reps > 1 ? `intervals ${i + 1} to ${lastIdx + 1}` : `interval ${i + 1}`
+  // Reserve used at the end of each rep. Identical reps can still differ in
+  // split when Best effort runs short, so the splits are kept per rep too.
+  const repUsed = prediction
+    ? Array.from({ length: reps }, (_, k) => prediction.perIntervalRedlinePercent[i + k]).filter((v) => v != null)
+    : []
+  const repSplits = prediction
+    ? Array.from({ length: reps }, (_, k) => prediction.perIntervalSplitsSeconds[i + k]).filter(
+        (v) => v != null && isFinite(v) && v > 0,
+      )
+    : []
+  const fastestRep = repSplits.length > 0 ? Math.min(...repSplits) : null
+  const slowestRep = repSplits.length > 0 ? Math.max(...repSplits) : null
+  const splitsVary = fastestRep !== null && slowestRep !== null && slowestRep - fastestRep >= 0.05
   // Opening one card closes another, which can move this one off screen:
   // bring it back into view. Not on first render.
   const nodeRef = useRef<HTMLDivElement | null>(null)
@@ -623,7 +709,7 @@ function SortableIntervalCard({
     <button
       type="button"
       className="icon-btn seg-collapse"
-      aria-label={`Collapse interval ${i + 1}`}
+      aria-label={`Collapse ${rowName}`}
       title="Collapse"
       aria-expanded={true}
       onClick={onToggleOpen}
@@ -638,8 +724,8 @@ function SortableIntervalCard({
       <button
         type="button"
         className="icon-btn"
-        aria-label="Duplicate interval"
-        title="Duplicate interval"
+        aria-label={reps > 1 ? 'Duplicate these intervals' : 'Duplicate interval'}
+        title={reps > 1 ? 'Duplicate these intervals' : 'Duplicate interval'}
         onClick={(e) => { e.stopPropagation(); onDuplicate() }}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -651,8 +737,8 @@ function SortableIntervalCard({
       <button
         type="button"
         className="icon-btn icon-btn-danger"
-        aria-label="Remove interval"
-        title="Remove interval"
+        aria-label={reps > 1 ? 'Remove these intervals' : 'Remove interval'}
+        title={reps > 1 ? 'Remove these intervals' : 'Remove interval'}
         onClick={(e) => { e.stopPropagation(); onRemove() }}
         disabled={!canRemove}
       >
@@ -674,7 +760,10 @@ function SortableIntervalCard({
     const work = iv.workKind === 'distance' ? `${iv.workValue}m` : iv.workValue
     const restNum = parseTime(iv.restValue)
     const rest = isFinite(restNum) && restNum > 0 ? ` · ${iv.restValue}r` : ''
-    const used = prediction?.perIntervalRedlinePercent[i]
+    // A stroke rate set for the interval is part of what to row, so it shows without opening the row.
+    const rateSet = intervalRate({ rate: parseRate(iv.rateValue) ?? undefined, notes: iv.notes })
+    const rate = rateSet ? (rateSet.min === rateSet.max ? `r${rateSet.min}` : `r${rateSet.min}-${rateSet.max}`) : ''
+    const used = prediction?.perIntervalRedlinePercent[lastIdx]
     const act = selectMode ? onToggleSelect : onToggleOpen
     return (
       <div
@@ -687,7 +776,7 @@ function SortableIntervalCard({
           role="button"
           tabIndex={0}
           aria-expanded={selectMode ? undefined : false}
-          aria-label={selectMode ? `Select interval ${i + 1}` : `Open interval ${i + 1}`}
+          aria-label={selectMode ? `Select ${rowName}` : `Open ${rowName}`}
           onClick={act}
           onKeyDown={(e) => {
             if (e.target !== e.currentTarget) return
@@ -701,10 +790,10 @@ function SortableIntervalCard({
               checked={isSelected}
               onChange={onToggleSelect}
               onClick={(e) => e.stopPropagation()}
-              aria-label={`Select interval ${i + 1}`}
+              aria-label={`Select ${rowName}`}
             />
           )}
-          <span className="seg-index">{i + 1}</span>
+          <span className="seg-index">{indexLabel}</span>
           {!readOnly && !selectMode && (
             <button
               type="button"
@@ -720,8 +809,12 @@ function SortableIntervalCard({
           )}
           {zone && <span className={`seg-compact-zone zone-text-${zone.toLowerCase()}`}>{zone}</span>}
           <span className="seg-compact-text">
+            {reps > 1 && <span className="seg-compact-reps">{reps} × </span>}
             {work}
-            {hasSplit && ` @ ${formatSplit(split)}`}
+            {hasSplit && (splitsVary && fastestRep !== null && slowestRep !== null
+              ? ` @ ${formatSplit(fastestRep)}–${formatSplit(slowestRep)}`
+              : ` @ ${formatSplit(split)}`)}
+            {rate && <> <span className="seg-compact-rate" title={`Stroke rate ${rate.slice(1)} strokes a minute`}>{rate}</span></>}
             {rest && <> <span className="seg-compact-rest">{rest.trim()}</span></>}
           </span>
           {actionButtons && <span className="seg-actions">{actionButtons}</span>}
@@ -730,9 +823,15 @@ function SortableIntervalCard({
         {used != null && (
           <div
             className="redline-bar seg-compact-bar"
-            title={`${Math.max(0, used).toFixed(0)}% of W′ used by the end of this interval`}
+            title={reps > 1
+              ? `W′ used after each rep: ${repUsed.map((v) => `${Math.max(0, v).toFixed(0)}%`).join(', ')}`
+              : `${Math.max(0, used).toFixed(0)}% of W′ used by the end of this interval`}
           >
             <div className="redline-bar-unused" style={{ left: `${Math.max(0, Math.min(100, used))}%` }} />
+            {/* A mark where each earlier rep ended. */}
+            {repUsed.slice(0, -1).map((v, k) => (
+              <span key={k} className="redline-bar-rep" style={{ left: `${Math.max(0, Math.min(100, v))}%` }} />
+            ))}
           </div>
         )}
       </div>
@@ -754,10 +853,10 @@ function SortableIntervalCard({
                 className="seg-checkbox"
                 checked={isSelected}
                 onChange={onToggleSelect}
-                aria-label={`Select interval ${i + 1}`}
+                aria-label={`Select ${rowName}`}
               />
             )}
-            <span className="seg-index">{i + 1}</span>
+            <span className="seg-index">{indexLabel}</span>
             <button
               type="button"
               className="drag-handle"
@@ -778,11 +877,69 @@ function SortableIntervalCard({
       {readOnly && (
         <div className="seg-toolbar">
           <div className="seg-toolbar-left">
-            <span className="seg-index">{i + 1}</span>
+            <span className="seg-index">{indexLabel}</span>
           </div>
           <div className="seg-actions">{collapseButton}</div>
         </div>
       )}
+      {/* Looking at a workout, not editing it: the interval is set out as
+          plain figures, so nothing on screen looks as if it can be typed in. */}
+      {readOnly ? (
+        <dl className="seg-facts">
+          {reps > 1 && (
+            <div>
+              <dt>Reps</dt>
+              <dd>{reps}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Work</dt>
+            <dd>{iv.workKind === 'distance' ? `${iv.workValue} m` : iv.workValue}</dd>
+          </div>
+          <div>
+            <dt>Rest</dt>
+            <dd>{parseTime(iv.restValue) > 0 ? iv.restValue : 'none'}</dd>
+          </div>
+          {(iv.rateValue ?? '').trim() !== '' && (
+            <div>
+              <dt>Rate</dt>
+              <dd>{iv.rateValue}</dd>
+            </div>
+          )}
+          <div>
+            <dt>Target</dt>
+            <dd>
+              {iv.band ?? iv.zoneCap ?? (
+                iv.cpPercent == null && iv.effortPercent == null && typeof iv.redlineTarget !== 'number'
+                  ? 'Best effort'
+                  : 'set split'
+              )}
+            </dd>
+          </div>
+          {(iv.notes ?? '').trim() !== '' && (
+            <div className="seg-facts-notes">
+              <dt>Notes</dt>
+              <dd>{iv.notes}</dd>
+            </div>
+          )}
+        </dl>
+      ) : (<>
+      <div className="seg-reps">
+        {/* A bare number between two boxed buttons: a minus sign beside the
+            figure read as "−1", and "1 ×" read as a close button. */}
+        <span className="seg-reps-label" id={`seg-reps-${i}`}>Reps</span>
+        <div className="seg-stepper" role="group" aria-labelledby={`seg-reps-${i}`}>
+          <button type="button" className="seg-stepper-btn" aria-label="One rep fewer" title="One rep fewer" onClick={() => onReps(reps - 1)} disabled={reps <= 1}>−</button>
+          <span className="seg-stepper-value" aria-live="polite">{reps}</span>
+          <button type="button" className="seg-stepper-btn" aria-label="One rep more" title="One rep more" onClick={() => onReps(reps + 1)}>+</button>
+        </div>
+        {reps > 1 && (
+          <>
+            <span className="seg-reps-note">Changes below apply to all {reps} reps.</span>
+            <button type="button" className="link-button" onClick={onSeparate}>Edit reps separately</button>
+          </>
+        )}
+      </div>
       <div className="seg-row">
         <label className="seg-work">
           <span>Work</span>
@@ -920,6 +1077,7 @@ function SortableIntervalCard({
           </div>
         )
       })()}
+      </>)}
       {prediction && prediction.perIntervalSplitsSeconds[i] != null && (() => {
         const split = prediction.perIntervalSplitsSeconds[i]
         const workVal = parseValue(iv.workKind, iv.workValue)
@@ -928,7 +1086,7 @@ function SortableIntervalCard({
           iv.workKind === 'distance'
             ? `interval ${formatDuration((workVal * split) / 500)}`
             : `interval ≈ ${((500 * workVal) / split).toFixed(0)}m`
-        const redline = prediction.perIntervalRedlinePercent[i]
+        const redline = prediction.perIntervalRedlinePercent[lastIdx]
         // Long enough for cardiac drift to matter (20 minutes of work).
         const longPiece =
           (iv.workKind === 'distance' ? (workVal * split) / 500 : workVal) >= 20 * 60
@@ -940,22 +1098,6 @@ function SortableIntervalCard({
             ? ` · r${rateParsed.min}`
             : ` · r${rateParsed.min}-${rateParsed.max}`
           : ''
-        // Split and rate together fix what each stroke has to deliver. The
-        // higher rate gives the smaller per-stroke figure.
-        const perStroke = rateParsed
-          ? (() => {
-              const watts = powerFromSplit(split)
-              const mps = 500 / split
-              const fmt = (lo: number, hi: number, digits: number) =>
-                Math.abs(hi - lo) < 10 ** -digits / 2
-                  ? lo.toFixed(digits)
-                  : `${lo.toFixed(digits)}–${hi.toFixed(digits)}`
-              return {
-                joules: fmt((watts * 60) / rateParsed.max, (watts * 60) / rateParsed.min, 0),
-                meters: fmt((mps * 60) / rateParsed.max, (mps * 60) / rateParsed.min, 1),
-              }
-            })()
-          : null
         // A prescribed rate that makes every stroke much heavier than the 2K
         // race stroke gets a note (see strokeRate.ts). No rate is suggested.
         const watts = powerFromSplit(split)
@@ -999,7 +1141,7 @@ function SortableIntervalCard({
                         : 'Fastest split still in UT1: your second lactate threshold (LT2)'
                     }
                   >
-                    {' '}· max {formatSplit(maxSplit)}
+                    {' '}· <Term term="Max">max</Term> {formatSplit(maxSplit)}
                   </span>
                 )}
                 {' '}· {repDetail}{rateLabel}
@@ -1025,8 +1167,24 @@ function SortableIntervalCard({
                 </div>
               )
             })()}
+            {splitsVary && fastestRep !== null && slowestRep !== null && (
+              <div className="seg-per-stroke">
+                The reps are not all the same split: from {formatSplit(fastestRep)} to {formatSplit(slowestRep)}.
+                The target above is rep 1.
+              </div>
+            )}
             {redline != null && (
-              <RedlineIndicator pct={redline} split={split} fit={fit} />
+              <RedlineIndicator
+                pct={redline}
+                split={prediction.perIntervalSplitsSeconds[lastIdx]}
+                fit={fit}
+                hint={reps > 1 ? 'W′ used by the end of the last rep' : undefined}
+              />
+            )}
+            {reps > 1 && repUsed.length === reps && (
+              <div className="seg-per-stroke">
+                after each rep: {repUsed.map((v) => `${Math.max(0, v).toFixed(0)}%`).join(' · ')}
+              </div>
             )}
 
             {maxSplit !== null && longPiece && (
@@ -1035,25 +1193,17 @@ function SortableIntervalCard({
                 talk late in the piece, ease toward the target.
               </div>
             )}
-            {perStroke && (
-              <div
-                className="seg-per-stroke"
-                title="What each stroke must deliver to hold this split at this rate"
-              >
-                per stroke: {perStroke.joules} J · {perStroke.meters} m
-              </div>
-            )}
             {beyond && best && rateParsed ? (
               <div
                 className="seg-per-stroke seg-eased"
                 title={`Needs an average of ${Math.round(best.needed)} N through a ${STROKE_RANGE.length.max} cm drive. The most one all-out stroke can average at that handle speed is about ${Math.round(best.available)} N, on the heaviest drag. A rough check scaled from your peak power, not a measurement.`}
               >
-                Heavy stroke: r{rateParsed.max} at this split asks for more than one stroke can give, even at full
+                <Term term="Heavy stroke" />: r{rateParsed.max} at this split asks for more than one stroke can give, even at full
                 reach. Raise the rate or slow the split.
               </div>
             ) : load !== null && rateParsed && load > HEAVY_STROKE_RATIO && (
               <div className="seg-per-stroke seg-eased">
-                Heavy stroke: at r{rateParsed.max} each stroke must do {Math.round(load * 100)}% of the work of your 2K
+                <Term term="Heavy stroke" />: at r{rateParsed.max} each stroke must do {Math.round(load * 100)}% of the work of your 2K
                 race stroke (rate {raceRate}).
               </div>
             )}
@@ -1166,10 +1316,12 @@ function RedlineIndicator({
   pct,
   split,
   fit,
+  hint = 'W′ used by the end of this interval',
 }: {
   pct: number
   split: number
   fit: FittedProfile | null
+  hint?: string
 }) {
   const shown = Math.max(0, pct)
   // Only a split that cannot be held is flagged. Going past the Best effort
@@ -1193,8 +1345,8 @@ function RedlineIndicator({
   return (
     <div className={`redline-indicator${over ? ' is-over' : ''}`} title={title} aria-label={title}>
       <div className="bar-caption">
-        <span>Reserve used</span>
-        <span className="bar-caption-hint">W′ used by the end of this interval</span>
+        <span><Term term="Reserve used" /></span>
+        <span className="bar-caption-hint">{hint}</span>
       </div>
       <div className="redline-bar">
         <div className="redline-bar-unused" style={{ left: `${Math.min(100, shown)}%` }} />

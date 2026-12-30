@@ -37,7 +37,9 @@ function groupHeading(g: IntervalGroup): { main: string; sub: string } {
   const work = iv.work.kind === 'distance' ? `${iv.work.meters}m` : formatDuration(iv.work.seconds)
   const rest = iv.rest.kind === 'duration' ? ` / ${formatDuration(iv.rest.seconds)}r` : ''
   const target = iv.band
-    ? iv.band
+    ? iv.bandPercent != null && iv.bandPercent !== 100
+      ? `${iv.bandPercent.toFixed(0)}% ${iv.band}`
+      : iv.band
     : iv.zoneCap
       ? iv.zoneCap
     : iv.cpPercent != null

@@ -37,7 +37,7 @@ export function TestPredictions({ fit }: { fit: FittedProfile }) {
   )
   return (
     <div className="test-predictions">
-      <h3>What this profile predicts</h3>
+      <h3 className="profile-heading">What this profile predicts</h3>
       <p className="hint">
         Your best result for each test, rowed fresh and all-out. If you have rowed one of these
         recently and your result was quite different, try a different tier, or From my tests with your 2K and 6K.

@@ -2,7 +2,9 @@ import { TRAINING_ZONES, type TrainingZone } from './pacing'
 import { addDays, todayIso, type PlanSession, type PlanWeek, type SessionLoad, type TrainingPlan } from './plan'
 import { MAX_HARD_PER_7_DAYS, RECOVERY_HOURS, sessionKind, type ReviewedSession } from './review'
 import { parseShorthand, workoutFromShorthand } from './shorthand'
-import { varySteady, type SteadyVariation } from './planBuilder'
+import { STEPPED_SHAPES, steppedSession, varySteady, type SteadyVariation, type SteppedShape } from './planBuilder'
+
+export { CASTLE_OVER_PERCENT, CASTLE_UNDER_PERCENT, STEPPED_MIN_METERS, STEPPED_MIN_SECONDS, STEPPED_SHAPES, steppedSession, type SteppedShape } from './planBuilder'
 import type { WorkoutInterval } from './workouts'
 
 // The plan as one rower lives it. The coach's plan says what was meant; what
@@ -23,7 +25,7 @@ export interface Swap {
   movedTo?: string
   /** On the slot a hard session landed in: the day it came from. */
   movedFrom?: string
-  /** The same steady work rowed another way (see steadyOptions), not a hard session traded in. */
+  /** The rower's choice of another way to row the session (see steadyOptions and steppedOptions), not a hard session traded in. */
   same?: boolean
 }
 
@@ -262,6 +264,114 @@ export function steadyOptions(text: string, library: ReadonlyArray<string>, load
     offer('saved', saved.replace(/\s+/g, ' ').trim())
   }
   return out
+}
+
+// ── Another way to row an AT or TR session ──────────────────────────────────
+// Ladders, pyramids and castles (see steppedSession in planBuilder), offered
+// to the rower with each one's time in zone.
+
+export interface SteppedOption {
+  kind: SteppedShape
+  text: string
+  load: SessionLoad
+}
+
+/**
+ * The stepped ways to row a session with AT or TR pieces in it, each paced
+ * for this rower so its time in each zone can be shown. Empty when there is
+ * nothing in the session to step.
+ */
+export function steppedOptions(text: string, loadOf: (text: string) => SessionLoad | null, raceRate?: number): SteppedOption[] {
+  const intervals = parseShorthand(text)
+  if (!intervals) return []
+  const out: SteppedOption[] = []
+  for (const kind of STEPPED_SHAPES) {
+    const written = steppedSession(intervals, kind, raceRate)
+    const load = written && !out.some((o) => o.text === written) ? loadOf(written) : null
+    if (written && load) out.push({ kind, text: written, load })
+  }
+  return out
+}
+
+// ── Everything on offer in place of one session ─────────────────────────────
+// Shown when the rower opens a session and asks for a similar or alternate
+// workout: other ways to row the same work, their own saved workouts of the
+// same kind, and, for a hard session, trading it for an easy row.
+
+/** A saved workout is offered in place of a hard session when its work time is within this share of the session's. */
+export const SIMILAR_HARD_TOLERANCE = 0.25
+
+export type AlternativeKind = SteadyKind | SteppedShape
+export interface Alternative {
+  kind: AlternativeKind
+  text: string
+  load: SessionLoad
+}
+
+export interface SessionAlternatives {
+  /** The session as it stands on the rower's plan, with any change of theirs applied. */
+  session: PlanSession
+  load: SessionLoad | null
+  /** True when the session is threshold work or harder. */
+  hard: boolean
+  /** Similar workouts to row in its place. Empty for a session already changed, or one gone by. */
+  similar: Alternative[]
+  /** For a hard session still to come: the easy day it would trade places with, or null when it would be dropped for `easyText`. */
+  swap: { to: { date: string; index: number; session: PlanSession } | null; easyText: string } | null
+}
+
+/**
+ * What can be offered in place of the session at `date` and `index` of `plan`
+ * (the plan with the rower's swaps applied). Null when there is no workout there.
+ */
+export function sessionAlternatives(
+  plan: TrainingPlan,
+  date: string,
+  index: number,
+  library: ReadonlyArray<string>,
+  loadOf: (text: string) => SessionLoad | null,
+  today: string,
+  /** The rower's 2K race stroke rate, which a ladder, pyramid or castle takes its rates from. */
+  raceRate?: number,
+): SessionAlternatives | null {
+  const session = plan.days.find((d) => d.date === date)?.sessions[index]
+  if (!session?.workout) return null
+  const load = loadOf(session.text)
+  const hard = isHardSession(load)
+  const out: SessionAlternatives = { session, load, hard, similar: [], swap: null }
+  if (session.swappedFrom || date < today || !load) return out
+  if (!hard) {
+    out.similar = steadyOptions(session.text, library, loadOf)
+    return out
+  }
+  out.similar = steppedOptions(session.text, loadOf, raceRate)
+  // Saved workouts of the same kind (threshold, or high intensity) and about as much work.
+  const kind = sessionKind(load.zones)
+  for (const saved of library) {
+    const text = saved.replace(/\s+/g, ' ').trim()
+    const l = loadOf(text)
+    if (!l || l.category === 'Test' || sessionKind(l.zones) !== kind) continue
+    if (Math.abs(l.workSeconds - load.workSeconds) > load.workSeconds * SIMILAR_HARD_TOLERANCE) continue
+    if (text === session.text || out.similar.some((o) => o.text === text)) continue
+    out.similar.push({ kind: 'saved', text, load: l })
+  }
+  const sessionLoadOf = (s: PlanSession) => (s.workout ? loadOf(s.text) : null)
+  const target = moveTarget(plan, date, index, sessionLoadOf)
+  const to = target ? plan.days.find((d) => d.date === target.date)?.sessions[target.index] : undefined
+  out.swap = { to: target && to ? { ...target, session: to } : null, easyText: easySwapText(load.workSeconds) }
+  return out
+}
+
+/** The rower's swaps with those for days gone by dropped, as is done whenever a new one is made. */
+export const liveSwaps = (swaps: Swaps, today: string): Swaps =>
+  Object.fromEntries(Object.entries(swaps).filter(([k]) => k.slice(0, 10) >= today))
+
+/** The swaps without the one on this changed session, and without the other half of a move. */
+export function undoSwap(swaps: Swaps, date: string, index: number, session: PlanSession): Swaps {
+  if (!session.swappedFrom) return swaps
+  const key = swapKey(date, index, session.swappedFrom)
+  const pair = swaps[key]?.pair
+  return Object.fromEntries(Object.entries(swaps).filter(([k]) => k !== key && k !== pair))
 }
 
 // ── Planned against rowed ───────────────────────────────────────────────────

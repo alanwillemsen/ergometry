@@ -59,3 +59,14 @@ export function parseTime(input: string): number {
   }
   return NaN
 }
+
+// A session's length as a rower plans around it: the minutes of rowing, and
+// the minutes on the erg once the rests are in. One figure when there are no
+// rests to speak of. `short` is for a narrow row of a list, where the longer
+// wording would wrap.
+export function sessionLength(workSeconds: number, restSeconds: number, short = false): string {
+  const work = Math.round(workSeconds / 60)
+  const all = Math.round((workSeconds + restSeconds) / 60)
+  if (all <= work) return `${work} min`
+  return short ? `${work} min · ${all} with rests` : `${work} min work · ${all} min with rests`
+}

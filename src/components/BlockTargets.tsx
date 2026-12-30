@@ -9,6 +9,7 @@ import {
   type PhaseTargets,
   type TrainingPhase,
 } from '../model/review'
+import { Term } from './Term'
 
 /** The targets as typed: any number per zone, checked block by block. */
 export type BlockTargetInputs = PhaseTargets
@@ -34,9 +35,8 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
 
   return (
     <div className="zone-settings block-targets">
-      <h3>Training block targets</h3>
       <p className="hint">
-        How each block of training should be split between the zones, as a percentage of rowing time. The Review tab
+        How each block of training should be split between the zones, as a percentage of rowing time. The Logbook tab
         compares your logged rowing with these. The starting values are a coaching convention for a university winter
         season, not a published standard, so change them to match your own programme. Each row must add up to 100%.
       </p>
@@ -44,7 +44,7 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
         <thead>
           <tr>
             <th>Block</th>
-            {TRAINING_ZONES.map((z) => <th key={z}>{z} %</th>)}
+            {TRAINING_ZONES.map((z) => <th key={z}><Term term={z} /> %</th>)}
             <th>Total</th>
           </tr>
         </thead>
@@ -78,7 +78,7 @@ export function BlockTargets({ targets, onChange }: BlockTargetsProps) {
       </table>
       {errors.map((e) => (
         <p className="error" key={e.phase}>
-          {PHASE_LABEL[e.phase]}: {e.error} The Review tab uses the starting values for this block until it does.
+          {PHASE_LABEL[e.phase]}: {e.error} The Logbook tab uses the starting values for this block until it does.
         </p>
       ))}
       {targets && (

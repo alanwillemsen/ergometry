@@ -379,7 +379,10 @@ function pinnedPower(
   recoveryAlpha: number,
   bandWatts?: Record<Band, number>,
 ): number | undefined {
-  if (iv.band) return bandWatts?.[iv.band] ?? bandPower(iv.band, cpWatts)
+  if (iv.band) {
+    const share = typeof iv.bandPercent === 'number' && iv.bandPercent > 0 ? iv.bandPercent / 100 : 1
+    return share * (bandWatts?.[iv.band] ?? bandPower(iv.band, cpWatts))
+  }
   if (typeof iv.cpPercent === 'number' && iv.cpPercent > 0) {
     return (iv.cpPercent / 100) * cpWatts
   }

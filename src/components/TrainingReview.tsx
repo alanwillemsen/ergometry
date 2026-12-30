@@ -31,6 +31,7 @@ import {
 } from '../model/review'
 import { sampleLoggedResults } from '../model/reviewSample'
 import { BlockName } from './BlockName'
+import { Term } from './Term'
 
 const KIND_LABEL: Record<SessionKind, string> = {
   easy: 'Easy',
@@ -570,7 +571,7 @@ export function TrainingReviewReport({
             <tbody>
               {TRAINING_ZONES.map((z, i) => (
                 <tr key={z}>
-                  <th><span className={`review-key review-seg-${z.toLowerCase()}`} />{z}</th>
+                  <th><span className={`review-key review-seg-${z.toLowerCase()}`} /><Term term={z} /></th>
                   <td className="review-split">{zoneRange[z]}</td>
                   <td>{hoursMinutes(review.zoneSeconds[z])}</td>
                   <td className="review-you">{zonePercents[i]}%</td>
@@ -644,7 +645,7 @@ export function TrainingReviewReport({
         <ul>
           <li>
             Zones are those of your profile as it is now, even for rows from months ago (LT1 {split(floors.UT1)}, LT2 {split(lt2)}, 2K{' '}
-            {split(fit.p2kWatts)}), applied to every day shown. Change the profile and the review changes with it.
+            {split(fit.p2kWatts)}), applied to every day shown. Change the profile and this page changes with it.
           </li>
           <li>
             Power is read from every stroke where the Logbook has stroke data, averaged over 30 seconds so one strong
@@ -685,7 +686,7 @@ export interface TrainingReviewProps {
   targets: PhaseTargets
 }
 
-// In development, /review?sample shows a made-up month without a Logbook.
+// In development, /logbook?sample shows a made-up month without a Logbook.
 const SAMPLE = import.meta.env.DEV && new URLSearchParams(location.search).has('sample')
 
 export function TrainingReview({ fit, concept2, targets }: TrainingReviewProps) {
@@ -737,10 +738,15 @@ export function TrainingReview({ fit, concept2, targets }: TrainingReviewProps) 
   if (!connected) {
     return (
       <>
-        <p className="hint">Connect your Concept2 Logbook and the review reads your training from it.</p>
+        <p className="hint">Connect your Concept2 Logbook and this tab reads your training from it.</p>
+        <ul className="empty-what">
+          <li><strong>Totals</strong> for the weeks shown: sessions, time, distance and how many sessions were hard.</li>
+          <li><strong>Time in each zone</strong>, set beside the target mix for each training block.</li>
+          <li><strong>What stands out</strong>: hard sessions rowed too close together, or too many in seven days.</li>
+        </ul>
         <button
           type="button"
-          className="share-button"
+          className="view-primary-btn empty-what-action"
           onClick={concept2.connect}
           disabled={concept2.status === 'connecting'}
         >

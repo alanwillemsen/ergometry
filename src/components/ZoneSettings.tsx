@@ -9,6 +9,7 @@ import {
   type ZoneConfig,
 } from '../model/pacing'
 import { formatSplit } from '../lib/time'
+import { Term } from './Term'
 
 // What the Profile tab stores: the two UT percentages plus lactate-test
 // splits exactly as typed (empty = not tested).
@@ -74,7 +75,6 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
 
   return (
     <div className="zone-settings">
-      <h3>Training zones</h3>
       <p className="hint">
         Two real boundaries divide training intensity. <strong>LT2</strong>, the second lactate
         threshold (also called AT), is the hardest pace you can hold in a steady state.{' '}
@@ -84,7 +84,7 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
         power (watts, not split). Each zone's <strong>max</strong> is the fastest split still
         inside it.
       </p>
-      <table className="zone-table">
+      <table className="zone-table zone-levels">
         <thead>
           <tr>
             <th scope="col">Level</th>
@@ -95,7 +95,7 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
         </thead>
         <tbody>
           <tr className="is-boundary">
-            <th scope="row">LT2 (AT)</th>
+            <th scope="row"><Term term="LT2" /> (<Term term="AT" />)</th>
             <td><code>100%</code></td>
             <td><code>{split(r.atWatts)}</code></td>
             <td className="zone-ref">
@@ -104,7 +104,7 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
             </td>
           </tr>
           <tr>
-            <th scope="row">UT1</th>
+            <th scope="row"><Term term="UT1" /></th>
             <td>{pctInput('ut1Pct', 'UT1 target as a percent of LT2 power')}</td>
             <td><code>{pctError ? '—' : split(r.ut1Watts)}</code></td>
             <td className="zone-ref">
@@ -113,7 +113,7 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
             </td>
           </tr>
           <tr className="is-boundary">
-            <th scope="row">LT1</th>
+            <th scope="row"><Term term="LT1" /></th>
             <td><code>{((r.lt1Watts / r.atWatts) * 100).toFixed(0)}%</code></td>
             <td><code>{split(r.lt1Watts)}</code></td>
             <td className="zone-ref">
@@ -123,7 +123,7 @@ export function ZoneSettings({ fit, config, zones, thresholdIsFitted, onChange }
             </td>
           </tr>
           <tr>
-            <th scope="row">UT2</th>
+            <th scope="row"><Term term="UT2" /></th>
             <td>{pctInput('ut2Pct', 'UT2 target as a percent of LT2 power')}</td>
             <td><code>{pctError ? '—' : split(r.ut2Watts)}</code></td>
             <td className="zone-ref">
